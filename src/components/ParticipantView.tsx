@@ -41,6 +41,7 @@ interface ParticipantViewProps {
   objectiveSequence: ObjectiveSequenceState;
   alertQueue: AlertQueueState;
   incomingQueuedAlert: ScenarioCard | null;
+  playingAlertSoundCardIds: string[];
   onDismissIncomingAlertPulse: () => void;
   onStart: () => void;
   onPause: () => void;
@@ -67,6 +68,7 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
   objectiveSequence,
   alertQueue,
   incomingQueuedAlert,
+  playingAlertSoundCardIds,
   onDismissIncomingAlertPulse,
   onStart,
   onPause,
@@ -402,6 +404,7 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
                   queuedAlertsCount={alertQueue.queuedAlertsCount}
                   onAcknowledge={onAcknowledgeAlert}
                   pauseMedia={runtime.status === 'paused'}
+                  waitForAlertSound={playingAlertSoundCardIds.includes(activeAlert.id)}
                 />
               </div>
               <div className="lg:col-span-5">
@@ -465,6 +468,7 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
                   onToggleChecklistItem={onToggleChecklistItem}
                   onCompleteObjective={onCompleteObjectiveCard}
                   pauseMedia={showOverlayAlert || runtime.status === 'paused'}
+                  waitForAlertSound={playingAlertSoundCardIds.includes(activeObjective.id)}
                   statusHint={
                     objectiveSequence.activeObjectiveNumber
                       ? `Objective ${objectiveSequence.activeObjectiveNumber} of ${totalCount}`
@@ -639,6 +643,7 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
                 queuedAlertsCount={alertQueue.queuedAlertsCount}
                 onAcknowledge={onAcknowledgeAlert}
                 pauseMedia={runtime.status === 'paused'}
+                waitForAlertSound={playingAlertSoundCardIds.includes(activeAlert.id)}
                 statusHint={
                   alertQueue.queuedAlertsCount > 0
                     ? `Alert 1 of ${alertQueue.unacknowledgedAlerts.length}`

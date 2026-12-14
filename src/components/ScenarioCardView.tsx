@@ -7,7 +7,6 @@ import {
   Info,
   Radio,
   Square,
-  Volume2,
 } from 'lucide-react';
 import { CardType, ScenarioCard } from '../types/simulation';
 
@@ -20,6 +19,8 @@ interface ScenarioCardViewProps {
   onCompleteObjective?: (cardId: string) => void;
   statusHint?: string;
   pauseMedia?: boolean;
+  /** Delays unmuted video start until the card's alert sound finishes playing. */
+  waitForAlertSound?: boolean;
   /** Visual layout variant: default centered, prominent alert overlay, or side-by-side split pane. */
   variant?: 'default' | 'alert_overlay' | 'split';
   /** Optional subtle note showing additional queued alerts when this card is an alert. */
@@ -90,17 +91,16 @@ export const ScenarioCardView: React.FC<ScenarioCardViewProps> = ({
   onCompleteObjective,
   statusHint,
   pauseMedia = false,
+  waitForAlertSound = false,
   variant = 'default',
   queuedAlertsCount = 0,
 }) => {
   const [mediaError, setMediaError] = useState(false);
-  const [needsSoundTap, setNeedsSoundTap] = useState(false);
   const [videoEnded, setVideoEnded] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
     setMediaError(false);
-    setNeedsSoundTap(false);
     setVideoEnded(false);
   }, [card.id, card.mediaUrl, card.mediaType]);
 
@@ -109,7 +109,7 @@ export const ScenarioCardView: React.FC<ScenarioCardViewProps> = ({
     const video = videoRef.current;
     if (!video) return;
 
-    if (pauseMedia) {
+    if (pauseMedia || waitForAlertSound) {
       video.pause();
       return;
     }
@@ -117,44 +117,21 @@ export const ScenarioCardView: React.FC<ScenarioCardViewProps> = ({
     // Do not auto-restart a video that already played through to completion
     if (videoEnded) return;
 
-    let cancelled = false;
+    // Automatically unmute and play immediately without any mute/unmute fallback prompt
     video.muted = false;
     video.defaultMuted = false;
-
-    const attemptUnmutedPlay = async () => {
-      try {
-        await video.play();
-        if (!cancelled) {
-          setNeedsSoundTap(false);
-        }
-      } catch {
-        if (cancelled) return;
-        // Fallback if browser autoplay policy requires a direct gesture for audio
-        video.muted = true;
-        setNeedsSoundTap(true);
-        try {
-          await video.play();
-        } catch {
-          // Ignore if media cannot play until user interacts
-        }
-      }
-    };
-
-    void attemptUnmutedPlay();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [card.id, card.mediaUrl, card.mediaType, mediaError, pauseMedia, videoEnded]);
-
-  const handleUnmuteTap = () => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.muted = false;
-    video.defaultMuted = false;
-    setNeedsSoundTap(false);
-    void video.play();
-  };
+    void video.play().catch(() => {
+      // Browser autoplay restriction ignored without forcing mute
+    });
+  }, [
+    card.id,
+    card.mediaUrl,
+    card.mediaType,
+    mediaError,
+    pauseMedia,
+    waitForAlertSound,
+    videoEnded,
+  ]);
 
   const appearance = getCardAppearance(card);
   const KickerIcon = appearance.Icon;
@@ -201,24 +178,9 @@ export const ScenarioCardView: React.FC<ScenarioCardViewProps> = ({
             playsInline
             onEnded={() => setVideoEnded(true)}
             onPlay={() => setVideoEnded(false)}
-            onVolumeChange={(e) => {
-              if (!e.currentTarget.muted) {
-                setNeedsSoundTap(false);
-              }
-            }}
             onError={() => setMediaError(true)}
             className="aspect-video w-full bg-black object-contain"
           />
-          {needsSoundTap && !videoEnded && (
-            <button
-              type="button"
-              onClick={handleUnmuteTap}
-              className="absolute right-2.5 top-2.5 inline-flex items-center gap-1.5 rounded-md border border-amber-400/50 bg-[#090D14]/90 px-2.5 py-1.5 text-xs font-semibold text-amber-200 shadow-lg hover:bg-slate-900 transition-colors"
-            >
-              <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Tap for Sound</span>
-            </button>
-          )}
           {videoEnded && appearance.isAlert && (
             <div className="border-t border-slate-800 bg-[#0D131D]/95 px-3 py-1.5 text-center text-xs font-medium text-slate-300">
               Video finished — click Acknowledge Alert to continue

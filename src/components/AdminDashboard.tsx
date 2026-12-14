@@ -414,7 +414,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       onChange={(e) => handleDurationCommit(e.target.value)}
                       className="font-mono-tabular w-24 rounded-md border border-slate-700 bg-[#090D14] px-2.5 py-1.5 text-sm font-semibold text-white focus:border-amber-400 focus:outline-none"
                     />
-                    {[120, 150, 180].map((secs) => (
+                    {[120, 150, 180, 210].map((secs) => (
                       <button
                         key={secs}
                         type="button"

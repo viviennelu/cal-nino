@@ -20,6 +20,7 @@ export default function App() {
     objectiveSequence,
     alertQueue,
     incomingQueuedAlert,
+    playingAlertSoundCardIds,
     dismissIncomingAlertPulse,
     startSimulation,
     pauseSimulation,
@@ -54,6 +55,7 @@ export default function App() {
         objectiveSequence={objectiveSequence}
         alertQueue={alertQueue}
         incomingQueuedAlert={incomingQueuedAlert}
+        playingAlertSoundCardIds={playingAlertSoundCardIds}
         onDismissIncomingAlertPulse={dismissIncomingAlertPulse}
         onStart={startSimulation}
         onPause={pauseSimulation}

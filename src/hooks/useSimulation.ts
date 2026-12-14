@@ -87,6 +87,8 @@ export function useSimulation() {
 
   // Brief emphasis notification when a new alert arrives behind an active unacknowledged alert
   const [incomingQueuedAlertId, setIncomingQueuedAlertId] = useState<string | null>(null);
+  // Card IDs whose trigger alert sound is currently playing (so video waits until sound ends)
+  const [playingAlertSoundCardIds, setPlayingAlertSoundCardIds] = useState<string[]>([]);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
   const prevTriggeredRef = useRef<string[]>(runtime.triggeredCardIds);
@@ -233,7 +235,7 @@ export function useSimulation() {
   const progressPercent =
     totalDurationMs > 0 ? Math.min(100, (elapsedMs / totalDurationMs) * 100) : 0;
 
-  // Helper to fire trigger sounds strictly once per card ID
+  // Helper to fire trigger sounds strictly once per card ID and signal when each finishes
   const fireSoundsForCards = useCallback(
     (cardIds: string[], cardsSnapshot: ScenarioCard[], globalMute: boolean | undefined) => {
       const newlyPlayed: string[] = [];
@@ -244,7 +246,17 @@ export function useSimulation() {
         const card = cardsSnapshot.find((c) => c.id === id);
         if (!card) continue;
         const soundConfig = card.sound ?? getDefaultSoundForCard(card.type, card.priority);
-        void playNotificationSound(soundConfig, { globalMute });
+        const willPlaySound =
+          Boolean(soundConfig.enabled) && !globalMute && (soundConfig.volume ?? 0.6) > 0;
+
+        if (willPlaySound) {
+          setPlayingAlertSoundCardIds((prev) =>
+            prev.includes(id) ? prev : [...prev, id]
+          );
+          void playNotificationSound(soundConfig, { globalMute }).finally(() => {
+            setPlayingAlertSoundCardIds((prev) => prev.filter((item) => item !== id));
+          });
+        }
       }
       return newlyPlayed;
     },
@@ -441,6 +453,7 @@ export function useSimulation() {
     playedSoundSetRef.current = new Set();
     prevTriggeredRef.current = [];
     setIncomingQueuedAlertId(null);
+    setPlayingAlertSoundCardIds([]);
     setNowMs(Date.now());
     setRuntime(INITIAL_RUNTIME);
   }, [setRuntime]);
@@ -668,6 +681,7 @@ export function useSimulation() {
     objectiveSequence,
     alertQueue,
     incomingQueuedAlert,
+    playingAlertSoundCardIds,
     dismissIncomingAlertPulse,
     startSimulation,
     pauseSimulation,

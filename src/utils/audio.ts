@@ -71,9 +71,9 @@ function playTone(
 function playBuiltInProfile(
   profile: Exclude<SoundProfileId, 'custom'>,
   volume: number
-): boolean {
+): number | null {
   const ctx = getAudioContext();
-  if (!ctx) return false;
+  if (!ctx) return null;
 
   if (ctx.state === 'suspended') {
     void ctx.resume().catch(() => {});
@@ -99,15 +99,15 @@ function playBuiltInProfile(
       playTone(ctx, dest, { freq: 650, startOffset: 0, duration: 0.42, type: 'sine', peak: 0.3 });
       playTone(ctx, dest, { freq: 520, startOffset: 0.54, duration: 0.48, type: 'triangle', peak: 0.48 });
       playTone(ctx, dest, { freq: 650, startOffset: 0.54, duration: 0.48, type: 'sine', peak: 0.32 });
-      break;
+      return 1080;
     }
     case 'critical_alert': {
-      // Urgent two-pulse harmonic tone (~1.2s)
+      // Urgent three-pulse harmonic tone (~1.0s)
       for (const offset of [0, 0.36, 0.72]) {
         playTone(ctx, dest, { freq: 660, startOffset: offset, duration: 0.24, type: 'triangle', peak: 0.5 });
         playTone(ctx, dest, { freq: 880, startOffset: offset, duration: 0.24, type: 'sine', peak: 0.32 });
       }
-      break;
+      return 1020;
     }
     case 'breaking_news': {
       // Brief restrained broadcast-style three-note sting (~0.85s)
@@ -115,22 +115,20 @@ function playBuiltInProfile(
       playTone(ctx, dest, { freq: 523.25, startOffset: 0.16, duration: 0.21, type: 'triangle', peak: 0.48 });
       playTone(ctx, dest, { freq: 659.25, startOffset: 0.33, duration: 0.48, type: 'triangle', peak: 0.52, release: 0.28 });
       playTone(ctx, dest, { freq: 329.63, startOffset: 0.33, duration: 0.48, type: 'sine', peak: 0.25, release: 0.28 });
-      break;
+      return 870;
     }
     case 'objective_chime': {
       // Short, subtle task chime (~0.5s)
       playTone(ctx, dest, { freq: 587.33, startOffset: 0, duration: 0.16, type: 'sine', peak: 0.36 });
       playTone(ctx, dest, { freq: 880, startOffset: 0.12, duration: 0.38, type: 'sine', peak: 0.28, release: 0.26 });
-      break;
+      return 550;
     }
     case 'subtle_pulse': {
       // Soft single informational ping (~0.32s)
       playTone(ctx, dest, { freq: 523.25, startOffset: 0, duration: 0.32, type: 'sine', peak: 0.3, release: 0.22 });
-      break;
+      return 370;
     }
   }
-
-  return true;
 }
 
 export async function playNotificationSound(
@@ -147,10 +145,28 @@ export async function playNotificationSound(
     try {
       const audio = new Audio(sound.customUrl);
       audio.volume = volume;
-      await audio.play();
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+          audio.removeEventListener('ended', onEnded);
+          audio.removeEventListener('error', onError);
+        };
+        const onEnded = () => {
+          cleanup();
+          resolve();
+        };
+        const onError = () => {
+          cleanup();
+          reject(new Error('Audio playback failed'));
+        };
+        audio.addEventListener('ended', onEnded, { once: true });
+        audio.addEventListener('error', onError, { once: true });
+        audio.play().catch((err) => {
+          cleanup();
+          reject(err);
+        });
+      });
       return 'played';
     } catch {
-      // If custom file fails or autoplay blocks it, fall back quietly to objective chime
       return 'blocked';
     }
   }
@@ -159,8 +175,12 @@ export async function playNotificationSound(
     sound.profile === 'custom' ? 'subtle_pulse' : sound.profile;
 
   try {
-    const ok = playBuiltInProfile(profile, volume);
-    return ok ? 'played' : 'blocked';
+    const durationMs = playBuiltInProfile(profile, volume);
+    if (durationMs === null) return 'blocked';
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, durationMs);
+    });
+    return 'played';
   } catch {
     return 'blocked';
   }
