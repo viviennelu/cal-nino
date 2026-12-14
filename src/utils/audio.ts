@@ -1,0 +1,167 @@
+import { CardSoundConfig, SoundProfileId } from '../types/simulation';
+
+let sharedAudioCtx: AudioContext | null = null;
+
+function getAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const AudioCtx =
+    window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedAudioCtx) {
+    sharedAudioCtx = new AudioCtx();
+  }
+  return sharedAudioCtx;
+}
+
+/**
+ * Unlocks the shared Web Audio context on a direct user gesture (e.g. Start Simulation,
+ * Resume, Unmute, or Preview Sound) so scheduled notifications can play cleanly.
+ */
+export async function unlockAudioContext(): Promise<boolean> {
+  const ctx = getAudioContext();
+  if (!ctx) return false;
+  if (ctx.state === 'suspended') {
+    try {
+      await ctx.resume();
+    } catch {
+      return false;
+    }
+  }
+  return ctx.state === 'running';
+}
+
+function playTone(
+  ctx: AudioContext,
+  masterGain: GainNode,
+  opts: {
+    freq: number;
+    startOffset: number;
+    duration: number;
+    type?: OscillatorType;
+    peak?: number;
+    attack?: number;
+    release?: number;
+    detune?: number;
+  }
+) {
+  const now = ctx.currentTime + opts.startOffset;
+  const osc = ctx.createOscillator();
+  const env = ctx.createGain();
+  osc.type = opts.type ?? 'triangle';
+  osc.frequency.setValueAtTime(opts.freq, now);
+  if (opts.detune) {
+    osc.detune.setValueAtTime(opts.detune, now);
+  }
+
+  const peak = opts.peak ?? 0.3;
+  const attack = Math.min(opts.attack ?? 0.02, opts.duration * 0.3);
+  const release = Math.min(opts.release ?? 0.08, opts.duration * 0.5);
+
+  env.gain.setValueAtTime(0.0001, now);
+  env.gain.linearRampToValueAtTime(peak, now + attack);
+  env.gain.setValueAtTime(peak, Math.max(now + attack, now + opts.duration - release));
+  env.gain.exponentialRampToValueAtTime(0.0001, now + opts.duration);
+
+  osc.connect(env);
+  env.connect(masterGain);
+  osc.start(now);
+  osc.stop(now + opts.duration + 0.02);
+}
+
+function playBuiltInProfile(
+  profile: Exclude<SoundProfileId, 'custom'>,
+  volume: number
+): boolean {
+  const ctx = getAudioContext();
+  if (!ctx) return false;
+
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+
+  const master = ctx.createGain();
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = profile === 'objective_chime' || profile === 'subtle_pulse' ? 3200 : 2100;
+
+  const clampedVol = Math.max(0, Math.min(1, volume));
+  master.gain.setValueAtTime(clampedVol * 0.55, ctx.currentTime);
+  filter.connect(master);
+  master.connect(ctx.destination);
+
+  // Route tones through the gentle lowpass filter so alerts stay professional and non-harsh
+  const dest = filter as unknown as GainNode;
+
+  switch (profile) {
+    case 'weather_warning': {
+      // Restrained dual-tone emergency-style alert pulse (~1.05s)
+      playTone(ctx, dest, { freq: 520, startOffset: 0, duration: 0.42, type: 'triangle', peak: 0.45 });
+      playTone(ctx, dest, { freq: 650, startOffset: 0, duration: 0.42, type: 'sine', peak: 0.3 });
+      playTone(ctx, dest, { freq: 520, startOffset: 0.54, duration: 0.48, type: 'triangle', peak: 0.48 });
+      playTone(ctx, dest, { freq: 650, startOffset: 0.54, duration: 0.48, type: 'sine', peak: 0.32 });
+      break;
+    }
+    case 'critical_alert': {
+      // Urgent two-pulse harmonic tone (~1.2s)
+      for (const offset of [0, 0.36, 0.72]) {
+        playTone(ctx, dest, { freq: 660, startOffset: offset, duration: 0.24, type: 'triangle', peak: 0.5 });
+        playTone(ctx, dest, { freq: 880, startOffset: offset, duration: 0.24, type: 'sine', peak: 0.32 });
+      }
+      break;
+    }
+    case 'breaking_news': {
+      // Brief restrained broadcast-style three-note sting (~0.85s)
+      playTone(ctx, dest, { freq: 392, startOffset: 0, duration: 0.19, type: 'triangle', peak: 0.45 });
+      playTone(ctx, dest, { freq: 523.25, startOffset: 0.16, duration: 0.21, type: 'triangle', peak: 0.48 });
+      playTone(ctx, dest, { freq: 659.25, startOffset: 0.33, duration: 0.48, type: 'triangle', peak: 0.52, release: 0.28 });
+      playTone(ctx, dest, { freq: 329.63, startOffset: 0.33, duration: 0.48, type: 'sine', peak: 0.25, release: 0.28 });
+      break;
+    }
+    case 'objective_chime': {
+      // Short, subtle task chime (~0.5s)
+      playTone(ctx, dest, { freq: 587.33, startOffset: 0, duration: 0.16, type: 'sine', peak: 0.36 });
+      playTone(ctx, dest, { freq: 880, startOffset: 0.12, duration: 0.38, type: 'sine', peak: 0.28, release: 0.26 });
+      break;
+    }
+    case 'subtle_pulse': {
+      // Soft single informational ping (~0.32s)
+      playTone(ctx, dest, { freq: 523.25, startOffset: 0, duration: 0.32, type: 'sine', peak: 0.3, release: 0.22 });
+      break;
+    }
+  }
+
+  return true;
+}
+
+export async function playNotificationSound(
+  sound: CardSoundConfig | undefined,
+  options?: { globalMute?: boolean; force?: boolean }
+): Promise<'played' | 'muted' | 'disabled' | 'blocked'> {
+  if (!sound || !sound.enabled) return 'disabled';
+  if (options?.globalMute && !options?.force) return 'muted';
+
+  const volume = Math.max(0, Math.min(1, sound.volume ?? 0.6));
+  if (volume <= 0) return 'muted';
+
+  if (sound.profile === 'custom' && sound.customUrl?.trim()) {
+    try {
+      const audio = new Audio(sound.customUrl);
+      audio.volume = volume;
+      await audio.play();
+      return 'played';
+    } catch {
+      // If custom file fails or autoplay blocks it, fall back quietly to objective chime
+      return 'blocked';
+    }
+  }
+
+  const profile: Exclude<SoundProfileId, 'custom'> =
+    sound.profile === 'custom' ? 'subtle_pulse' : sound.profile;
+
+  try {
+    const ok = playBuiltInProfile(profile, volume);
+    return ok ? 'played' : 'blocked';
+  } catch {
+    return 'blocked';
+  }
+}

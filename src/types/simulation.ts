@@ -4,6 +4,29 @@ export type AlertPriority = 'normal' | 'warning' | 'critical';
 
 export type MediaType = 'none' | 'image' | 'video';
 
+export type SoundProfileId =
+  | 'weather_warning'
+  | 'critical_alert'
+  | 'breaking_news'
+  | 'objective_chime'
+  | 'subtle_pulse'
+  | 'custom';
+
+export interface CardSoundConfig {
+  enabled: boolean;
+  profile: SoundProfileId;
+  /** Playback volume between 0 and 1. */
+  volume: number;
+  /** Optional custom uploaded audio URL or object URL. */
+  customUrl?: string;
+  /** Display filename for an uploaded custom audio file. */
+  customName?: string;
+}
+
+export type AlertPresentationMode = 'overlay' | 'split';
+
+export type ObjectiveStatus = 'completed' | 'active' | 'pending' | 'awaiting';
+
 export interface ChecklistItem {
   id: string;
   text: string;
@@ -22,6 +45,7 @@ export interface ScenarioCard {
   checklistEnabled?: boolean;
   checklistItems?: ChecklistItem[];
   autoCompleteOnAllChecked?: boolean;
+  sound?: CardSoundConfig;
 }
 
 export interface FloodStage {
@@ -47,6 +71,10 @@ export interface SimulationConfig {
   cards: ScenarioCard[];
   floodStages: FloodStage[];
   urgencyThresholds?: UrgencyThresholds;
+  /** Presentation mode when an emergency alert interrupts an active objective. */
+  alertPresentationMode?: AlertPresentationMode;
+  /** Global facilitator mute state for notification sounds. */
+  globalMute?: boolean;
 }
 
 export type SimulationStatus = 'idle' | 'running' | 'paused' | 'completed';
@@ -65,6 +93,8 @@ export interface SimulationRuntime {
   completedTaskIds: string[];
   /** Checklist item IDs checked off per cardId. */
   checkedItemsByCard: Record<string, string[]>;
+  /** Card IDs whose configured trigger sound has already fired once. */
+  playedSoundCardIds: string[];
 }
 
 export type AppViewMode = 'admin' | 'participant';

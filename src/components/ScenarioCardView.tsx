@@ -1,5 +1,14 @@
-import React, { useEffect, useState } from 'react';
-import { CheckSquare, Film, Square } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CheckSquare,
+  Film,
+  Info,
+  Radio,
+  Square,
+  Volume2,
+} from 'lucide-react';
 import { CardType, ScenarioCard } from '../types/simulation';
 
 interface ScenarioCardViewProps {
@@ -10,47 +19,65 @@ interface ScenarioCardViewProps {
   onAcknowledge?: (cardId: string) => void;
   onCompleteObjective?: (cardId: string) => void;
   statusHint?: string;
-  isIncomingPopup?: boolean;
-  isQueuedPreview?: boolean;
+  pauseMedia?: boolean;
+  /** Visual layout variant: default centered, prominent alert overlay, or side-by-side split pane. */
+  variant?: 'default' | 'alert_overlay' | 'split';
+  /** Optional subtle note showing additional queued alerts when this card is an alert. */
+  queuedAlertsCount?: number;
 }
 
 export const CARD_TYPE_KICKER: Record<CardType, string> = {
-  action: 'Action Required',
+  action: 'Action Objective',
   breaking_news: 'Breaking News',
   hazard: 'Weather Alert',
-  informational: 'Information Update',
+  informational: 'Information Alert',
 };
 
 function getCardAppearance(card: ScenarioCard) {
   if (card.type === 'action') {
     return {
+      isAlert: false,
       surface: 'border-amber-500/45 bg-[#12141C]',
       kicker: 'text-amber-400',
       button:
         'bg-amber-500 text-slate-950 hover:bg-amber-400 focus-visible:ring-amber-300',
+      headerRule: 'border-amber-500/20',
+      Icon: CheckCircle2,
     };
   }
   if (card.type === 'breaking_news' || card.priority === 'critical') {
     return {
-      surface: 'border-red-500/50 bg-[#151016]',
+      isAlert: true,
+      surface:
+        'border-red-500/75 bg-[#170F14] shadow-[0_0_60px_rgba(239,68,68,0.22)]',
       kicker: 'text-red-400',
       button:
-        'bg-slate-100 text-slate-950 hover:bg-white focus-visible:ring-red-400',
+        'bg-red-500 text-white hover:bg-red-400 focus-visible:ring-red-300',
+      headerRule: 'border-red-500/30',
+      Icon: card.type === 'breaking_news' ? Radio : AlertTriangle,
     };
   }
   if (card.type === 'hazard') {
     return {
-      surface: 'border-amber-500/40 bg-[#14141B]',
+      isAlert: true,
+      surface:
+        'border-amber-500/70 bg-[#171316] shadow-[0_0_50px_rgba(245,158,11,0.16)]',
       kicker: 'text-amber-400',
       button:
-        'bg-slate-100 text-slate-950 hover:bg-white focus-visible:ring-amber-400',
+        'bg-amber-500 text-slate-950 hover:bg-amber-400 focus-visible:ring-amber-300',
+      headerRule: 'border-amber-500/30',
+      Icon: AlertTriangle,
     };
   }
   return {
-    surface: 'border-slate-700/80 bg-[#101622]',
-    kicker: 'text-slate-300',
+    isAlert: true,
+    surface:
+      'border-sky-500/60 bg-[#0E1622] shadow-[0_0_40px_rgba(14,165,233,0.14)]',
+    kicker: 'text-sky-400',
     button:
-      'bg-slate-100 text-slate-950 hover:bg-white focus-visible:ring-slate-300',
+      'bg-sky-400 text-slate-950 hover:bg-sky-300 focus-visible:ring-sky-300',
+    headerRule: 'border-sky-500/25',
+    Icon: Info,
   };
 }
 
@@ -62,16 +89,75 @@ export const ScenarioCardView: React.FC<ScenarioCardViewProps> = ({
   onAcknowledge,
   onCompleteObjective,
   statusHint,
-  isIncomingPopup = false,
-  isQueuedPreview = false,
+  pauseMedia = false,
+  variant = 'default',
+  queuedAlertsCount = 0,
 }) => {
   const [mediaError, setMediaError] = useState(false);
+  const [needsSoundTap, setNeedsSoundTap] = useState(false);
+  const [videoEnded, setVideoEnded] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
     setMediaError(false);
+    setNeedsSoundTap(false);
+    setVideoEnded(false);
   }, [card.id, card.mediaUrl, card.mediaType]);
 
+  useEffect(() => {
+    if (card.mediaType !== 'video' || mediaError || !card.mediaUrl?.trim()) return;
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (pauseMedia) {
+      video.pause();
+      return;
+    }
+
+    // Do not auto-restart a video that already played through to completion
+    if (videoEnded) return;
+
+    let cancelled = false;
+    video.muted = false;
+    video.defaultMuted = false;
+
+    const attemptUnmutedPlay = async () => {
+      try {
+        await video.play();
+        if (!cancelled) {
+          setNeedsSoundTap(false);
+        }
+      } catch {
+        if (cancelled) return;
+        // Fallback if browser autoplay policy requires a direct gesture for audio
+        video.muted = true;
+        setNeedsSoundTap(true);
+        try {
+          await video.play();
+        } catch {
+          // Ignore if media cannot play until user interacts
+        }
+      }
+    };
+
+    void attemptUnmutedPlay();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [card.id, card.mediaUrl, card.mediaType, mediaError, pauseMedia, videoEnded]);
+
+  const handleUnmuteTap = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = false;
+    video.defaultMuted = false;
+    setNeedsSoundTap(false);
+    void video.play();
+  };
+
   const appearance = getCardAppearance(card);
+  const KickerIcon = appearance.Icon;
   const isAction = card.type === 'action';
   const checklistItems = card.checklistItems ?? [];
   const hasChecklist = isAction && Boolean(card.checklistEnabled) && checklistItems.length > 0;
@@ -79,49 +165,143 @@ export const ScenarioCardView: React.FC<ScenarioCardViewProps> = ({
     ? checklistItems.filter((item) => checkedItemIds.includes(item.id)).length
     : 0;
   const hasMedia = card.mediaType !== 'none' && Boolean(card.mediaUrl?.trim());
+  const isStackedAlertMedia =
+    hasMedia && (variant === 'alert_overlay' || variant === 'split');
 
-  const surfaceClasses = isIncomingPopup
-    ? `${appearance.surface} shadow-2xl ring-2 ring-amber-400/55`
-    : isQueuedPreview
-    ? 'border-slate-700/80 bg-[#0E131D]'
-    : appearance.surface;
+  const maxWidthClass =
+    variant === 'split'
+      ? 'max-w-none h-full'
+      : variant === 'alert_overlay'
+      ? hasMedia
+        ? 'max-w-3xl'
+        : 'max-w-2xl'
+      : hasMedia
+      ? 'max-w-4xl'
+      : 'max-w-2xl';
+
+  const mediaBlock = hasMedia ? (
+    <div className="relative overflow-hidden rounded-lg border border-slate-800 bg-black">
+      {card.mediaType === 'image' && !mediaError && (
+        <img
+          src={card.mediaUrl}
+          alt={card.title}
+          referrerPolicy="no-referrer"
+          onError={() => setMediaError(true)}
+          className="aspect-video w-full object-cover"
+        />
+      )}
+
+      {card.mediaType === 'video' && !mediaError && (
+        <>
+          <video
+            ref={videoRef}
+            key={card.mediaUrl}
+            src={card.mediaUrl}
+            controls
+            playsInline
+            onEnded={() => setVideoEnded(true)}
+            onPlay={() => setVideoEnded(false)}
+            onVolumeChange={(e) => {
+              if (!e.currentTarget.muted) {
+                setNeedsSoundTap(false);
+              }
+            }}
+            onError={() => setMediaError(true)}
+            className="aspect-video w-full bg-black object-contain"
+          />
+          {needsSoundTap && !videoEnded && (
+            <button
+              type="button"
+              onClick={handleUnmuteTap}
+              className="absolute right-2.5 top-2.5 inline-flex items-center gap-1.5 rounded-md border border-amber-400/50 bg-[#090D14]/90 px-2.5 py-1.5 text-xs font-semibold text-amber-200 shadow-lg hover:bg-slate-900 transition-colors"
+            >
+              <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Tap for Sound</span>
+            </button>
+          )}
+          {videoEnded && appearance.isAlert && (
+            <div className="border-t border-slate-800 bg-[#0D131D]/95 px-3 py-1.5 text-center text-xs font-medium text-slate-300">
+              Video finished — click Acknowledge Alert to continue
+            </div>
+          )}
+        </>
+      )}
+
+      {mediaError && (
+        <div className="flex aspect-video w-full flex-col items-center justify-center gap-1.5 bg-[#0D131E] px-4 text-center">
+          <Film className="h-6 w-6 text-slate-500" aria-hidden="true" />
+          <p className="text-xs font-medium text-slate-400">
+            Media unavailable — follow dispatch text
+          </p>
+        </div>
+      )}
+    </div>
+  ) : null;
 
   return (
     <article
-      className={`mx-auto w-full rounded-lg border p-6 sm:p-8 transition-colors ${
-        hasMedia ? 'max-w-4xl' : 'max-w-2xl'
-      } ${surfaceClasses}`}
+      className={`mx-auto flex w-full flex-col justify-between rounded-xl border p-6 sm:p-8 transition-colors ${maxWidthClass} ${
+        appearance.surface
+      } ${appearance.isAlert ? 'border-2' : 'border'}`}
     >
-      <div className={hasMedia ? 'grid gap-7 md:grid-cols-12 md:items-center' : ''}>
-        <div className={hasMedia ? 'md:col-span-7' : ''}>
+      <div
+        className={
+          hasMedia && !isStackedAlertMedia
+            ? 'grid gap-7 md:grid-cols-12 md:items-center'
+            : 'flex flex-col gap-5'
+        }
+      >
+        {/* Prominent stacked media first for Alert Overlays & Split Panes */}
+        {isStackedAlertMedia && mediaBlock}
+
+        <div className={hasMedia && !isStackedAlertMedia ? 'md:col-span-7' : ''}>
           {/* Unboxed category kicker */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold tracking-wider uppercase">
-              <span className={appearance.kicker}>{CARD_TYPE_KICKER[card.type]}</span>
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 border-b pb-3 ${appearance.headerRule}`}
+          >
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold tracking-wider uppercase">
+              <KickerIcon className={`h-4 w-4 shrink-0 ${appearance.kicker}`} aria-hidden="true" />
+              <span className={appearance.kicker}>
+                {CARD_TYPE_KICKER[card.type]}
+              </span>
               {statusHint && (
                 <>
                   <span className="text-slate-600" aria-hidden="true">
                     ·
                   </span>
-                  <span className="text-slate-300 font-medium">{statusHint}</span>
+                  <span className="text-slate-300 font-medium normal-case tracking-normal">
+                    {statusHint}
+                  </span>
                 </>
               )}
             </div>
 
             {hasChecklist && (
               <span className="font-mono-tabular text-xs sm:text-sm font-medium text-slate-300">
-                {checkedCount}/{checklistItems.length} items
+                {checkedCount}/{checklistItems.length} checked
+              </span>
+            )}
+
+            {appearance.isAlert && queuedAlertsCount > 0 && (
+              <span className="font-mono-tabular text-xs font-semibold uppercase tracking-wider text-red-300">
+                +{queuedAlertsCount} more pending
               </span>
             )}
           </div>
 
           {/* Concise Title */}
-          <h2 className="mt-2.5 font-display text-3xl sm:text-4xl font-bold tracking-tight text-white text-balance">
+          <h2
+            className={`mt-3 font-display font-bold tracking-tight text-white text-balance ${
+              appearance.isAlert && variant !== 'split'
+                ? 'text-3xl sm:text-4xl'
+                : 'text-2xl sm:text-3xl'
+            }`}
+          >
             {card.title || 'Untitled Scenario'}
           </h2>
 
           {/* Single brief supporting sentence */}
-          <p className="mt-2.5 text-lg sm:text-xl leading-relaxed text-slate-200">
+          <p className="mt-2 text-base sm:text-lg leading-relaxed text-slate-200">
             {card.description || 'Follow facilitator instructions.'}
           </p>
 
@@ -165,67 +345,33 @@ export const ScenarioCardView: React.FC<ScenarioCardViewProps> = ({
             </ul>
           )}
 
-          {/* Primary Button (hidden during transient 2.5s incoming popup so older card stays primary) */}
-          {interactive && !isIncomingPopup && (
-            <div className="mt-6">
+          {/* Primary Button */}
+          {interactive && (
+            <div className="mt-6 flex flex-wrap items-center gap-3">
               {isAction ? (
                 <button
                   type="button"
                   onClick={() => onCompleteObjective?.(card.id)}
                   className={`inline-flex min-h-[48px] items-center justify-center rounded-lg px-7 py-3 text-sm sm:text-base font-semibold tracking-wide uppercase transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 ${appearance.button}`}
                 >
-                  Objective Complete
+                  Complete Objective
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => onAcknowledge?.(card.id)}
-                  className={`inline-flex min-h-[48px] items-center justify-center rounded-lg px-7 py-3 text-sm sm:text-base font-semibold tracking-wide uppercase transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 ${appearance.button}`}
+                  className={`inline-flex min-h-[48px] items-center justify-center rounded-lg px-8 py-3 text-sm sm:text-base font-bold tracking-wide uppercase transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 ${appearance.button}`}
                 >
-                  Acknowledge
+                  Acknowledge Alert
                 </button>
               )}
             </div>
           )}
         </div>
 
-        {/* Optional Media */}
-        {hasMedia && (
-          <div className="md:col-span-5">
-            <div className="overflow-hidden rounded-md border border-slate-800 bg-[#090D14]">
-              {card.mediaType === 'image' && !mediaError && (
-                <img
-                  src={card.mediaUrl}
-                  alt={card.title}
-                  referrerPolicy="no-referrer"
-                  onError={() => setMediaError(true)}
-                  className="aspect-video w-full object-cover"
-                />
-              )}
-
-              {card.mediaType === 'video' && !mediaError && (
-                <video
-                  key={card.mediaUrl}
-                  src={card.mediaUrl}
-                  controls
-                  autoPlay
-                  muted
-                  playsInline
-                  onError={() => setMediaError(true)}
-                  className="aspect-video w-full bg-black object-cover"
-                />
-              )}
-
-              {mediaError && (
-                <div className="flex aspect-video w-full flex-col items-center justify-center gap-1.5 bg-[#0D131E] px-4 text-center">
-                  <Film className="h-6 w-6 text-slate-500" aria-hidden="true" />
-                  <p className="text-xs font-medium text-slate-400">
-                    Media unavailable — follow dispatch text
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
+        {/* Side-by-side media for default layout */}
+        {hasMedia && !isStackedAlertMedia && (
+          <div className="md:col-span-5">{mediaBlock}</div>
         )}
       </div>
     </article>

@@ -1,4 +1,62 @@
-import { AlertPriority, CardType, FloodStage, ScenarioCard, SimulationConfig } from '../types/simulation';
+import {
+  AlertPriority,
+  CardSoundConfig,
+  CardType,
+  FloodStage,
+  ScenarioCard,
+  SimulationConfig,
+  SoundProfileId,
+} from '../types/simulation';
+
+export const SOUND_PROFILE_OPTIONS: {
+  id: Exclude<SoundProfileId, 'custom'>;
+  label: string;
+  description: string;
+}[] = [
+  {
+    id: 'weather_warning',
+    label: 'Weather Warning',
+    description: 'Restrained dual-tone alert pulse',
+  },
+  {
+    id: 'critical_alert',
+    label: 'Critical Alert',
+    description: 'Urgent two-pulse emergency tone',
+  },
+  {
+    id: 'breaking_news',
+    label: 'Breaking News',
+    description: 'Brief broadcast-style three-note sting',
+  },
+  {
+    id: 'objective_chime',
+    label: 'Objective Chime',
+    description: 'Short, subtle task notification chime',
+  },
+  {
+    id: 'subtle_pulse',
+    label: 'Subtle Pulse',
+    description: 'Soft informational notification ping',
+  },
+];
+
+export function getDefaultSoundForCard(
+  type: CardType,
+  priority: AlertPriority
+): CardSoundConfig {
+  if (type === 'action') {
+    return { enabled: true, profile: 'objective_chime', volume: 0.5 };
+  }
+  if (type === 'breaking_news') {
+    return { enabled: true, profile: 'breaking_news', volume: 0.7 };
+  }
+  if (type === 'hazard') {
+    return priority === 'critical'
+      ? { enabled: true, profile: 'critical_alert', volume: 0.75 }
+      : { enabled: true, profile: 'weather_warning', volume: 0.7 };
+  }
+  return { enabled: true, profile: 'subtle_pulse', volume: 0.45 };
+}
 
 export const PRESET_MEDIA_ASSETS = [
   {
@@ -76,6 +134,7 @@ export const DEFAULT_SCENARIO_CARDS: ScenarioCard[] = [
     priority: 'warning',
     mediaType: 'image',
     mediaUrl: '/src/assets/images/radar_storm_cell_1796186935657.jpg',
+    sound: { enabled: true, profile: 'breaking_news', volume: 0.7 },
   },
   {
     id: 'card_2',
@@ -87,6 +146,7 @@ export const DEFAULT_SCENARIO_CARDS: ScenarioCard[] = [
     mediaType: 'none',
     checklistEnabled: true,
     autoCompleteOnAllChecked: false,
+    sound: { enabled: true, profile: 'objective_chime', volume: 0.5 },
     checklistItems: [
       { id: 'item_1', text: 'Drinking water' },
       { id: 'item_2', text: 'Nonperishable food' },
@@ -105,6 +165,7 @@ export const DEFAULT_SCENARIO_CARDS: ScenarioCard[] = [
     priority: 'critical',
     mediaType: 'image',
     mediaUrl: '/src/assets/images/urban_drainage_flood_1796186936508.jpg',
+    sound: { enabled: true, profile: 'weather_warning', volume: 0.75 },
   },
   {
     id: 'card_4',
@@ -115,6 +176,7 @@ export const DEFAULT_SCENARIO_CARDS: ScenarioCard[] = [
     priority: 'warning',
     mediaType: 'none',
     checklistEnabled: false,
+    sound: { enabled: true, profile: 'objective_chime', volume: 0.5 },
   },
   {
     id: 'card_5',
@@ -125,6 +187,7 @@ export const DEFAULT_SCENARIO_CARDS: ScenarioCard[] = [
     priority: 'warning',
     mediaType: 'none',
     checklistEnabled: false,
+    sound: { enabled: true, profile: 'objective_chime', volume: 0.5 },
   },
   {
     id: 'card_6',
@@ -134,6 +197,7 @@ export const DEFAULT_SCENARIO_CARDS: ScenarioCard[] = [
     description: 'Low-lying areas are at increasing risk of flooding.',
     priority: 'critical',
     mediaType: 'none',
+    sound: { enabled: true, profile: 'critical_alert', volume: 0.75 },
   },
 ];
 
@@ -143,4 +207,6 @@ export const DEFAULT_SIMULATION_CONFIG: SimulationConfig = {
   totalDurationSeconds: 150, // 2 minutes 30 seconds
   cards: DEFAULT_SCENARIO_CARDS,
   floodStages: DEFAULT_FLOOD_STAGES,
+  alertPresentationMode: 'overlay',
+  globalMute: false,
 };

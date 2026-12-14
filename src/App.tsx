@@ -17,15 +17,10 @@ export default function App() {
     urgencyThresholds,
     currentFloodStage,
     currentFloodStageIndex,
-    objectiveQueue,
-    unacknowledgedAlerts,
-    primaryObjective,
-    displayedContext,
-    activeIncomingCard,
-    dismissIncomingOverlap,
-    navigateObjectives,
-    returnToPrimaryObjective,
-    inspectAlert,
+    objectiveSequence,
+    alertQueue,
+    incomingQueuedAlert,
+    dismissIncomingAlertPulse,
     startSimulation,
     pauseSimulation,
     resumeSimulation,
@@ -33,6 +28,8 @@ export default function App() {
     acknowledgeAlert,
     completeObjectiveCard,
     toggleChecklistItem,
+    toggleGlobalMute,
+    setAlertPresentationMode,
     addCard,
     updateCard,
     duplicateCard,
@@ -54,15 +51,10 @@ export default function App() {
         urgencyThresholds={urgencyThresholds}
         currentFloodStage={currentFloodStage}
         currentFloodStageIndex={currentFloodStageIndex}
-        objectiveQueue={objectiveQueue}
-        unacknowledgedAlerts={unacknowledgedAlerts}
-        primaryObjective={primaryObjective}
-        displayedContext={displayedContext}
-        activeIncomingCard={activeIncomingCard}
-        onDismissIncomingOverlap={dismissIncomingOverlap}
-        onNavigateObjectives={navigateObjectives}
-        onReturnToPrimaryObjective={returnToPrimaryObjective}
-        onInspectAlert={inspectAlert}
+        objectiveSequence={objectiveSequence}
+        alertQueue={alertQueue}
+        incomingQueuedAlert={incomingQueuedAlert}
+        onDismissIncomingAlertPulse={dismissIncomingAlertPulse}
         onStart={startSimulation}
         onPause={pauseSimulation}
         onResume={resumeSimulation}
@@ -70,6 +62,8 @@ export default function App() {
         onAcknowledgeAlert={acknowledgeAlert}
         onCompleteObjectiveCard={completeObjectiveCard}
         onToggleChecklistItem={toggleChecklistItem}
+        onToggleGlobalMute={toggleGlobalMute}
+        onSetAlertPresentationMode={setAlertPresentationMode}
         onReturnToAdmin={() => setViewMode('admin')}
       />
     );
@@ -81,11 +75,15 @@ export default function App() {
       runtime={runtime}
       remainingSeconds={remainingSeconds}
       progressPercent={progressPercent}
+      objectiveSequence={objectiveSequence}
+      alertQueue={alertQueue}
       onUpdateConfig={setConfig}
       onStart={startSimulation}
       onPause={pauseSimulation}
       onResume={resumeSimulation}
       onReset={resetSimulation}
+      onToggleGlobalMute={toggleGlobalMute}
+      onSetAlertPresentationMode={setAlertPresentationMode}
       onAddCard={addCard}
       onUpdateCard={updateCard}
       onDuplicateCard={duplicateCard}

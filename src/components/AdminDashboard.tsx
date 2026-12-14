@@ -2,27 +2,44 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Bell,
+  Columns2,
   Copy,
   Eye,
   Film,
   Image as ImageIcon,
+  Layers,
   MonitorPlay,
+  Music,
   Pause,
   Play,
   Plus,
   RotateCcw,
   Trash2,
   Upload,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
-import { derivePriorityFromType, PRESET_MEDIA_ASSETS } from '../data/defaultScenarios';
 import {
+  derivePriorityFromType,
+  getDefaultSoundForCard,
+  PRESET_MEDIA_ASSETS,
+  SOUND_PROFILE_OPTIONS,
+} from '../data/defaultScenarios';
+import {
+  AlertPresentationMode,
+  CardSoundConfig,
   CardType,
   ChecklistItem,
   MediaType,
+  ObjectiveStatus,
   ScenarioCard,
   SimulationConfig,
   SimulationRuntime,
+  SoundProfileId,
 } from '../types/simulation';
+import { playNotificationSound, unlockAudioContext } from '../utils/audio';
+import { AlertQueueState, ObjectiveSequenceState } from '../utils/sequencing';
 import {
   createId,
   formatMMSS,
@@ -36,11 +53,15 @@ interface AdminDashboardProps {
   runtime: SimulationRuntime;
   remainingSeconds: number;
   progressPercent: number;
+  objectiveSequence: ObjectiveSequenceState;
+  alertQueue: AlertQueueState;
   onUpdateConfig: (updater: SimulationConfig | ((prev: SimulationConfig) => SimulationConfig)) => void;
   onStart: () => void;
   onPause: () => void;
   onResume: () => void;
   onReset: () => void;
+  onToggleGlobalMute: () => void;
+  onSetAlertPresentationMode: (mode: AlertPresentationMode) => void;
   onAddCard: (card: Omit<ScenarioCard, 'id'>) => string;
   onUpdateCard: (cardId: string, patch: Partial<ScenarioCard>) => void;
   onDuplicateCard: (cardId: string) => string;
@@ -53,24 +74,36 @@ interface AdminDashboardProps {
 
 type AdminTab = 'builder' | 'stages';
 type EditorPaneMode = 'edit' | 'preview';
+type ListFilterMode = 'all' | 'objectives' | 'alerts';
 
-const CARD_TYPE_OPTIONS: { value: CardType; label: string }[] = [
-  { value: 'action', label: 'Action' },
-  { value: 'breaking_news', label: 'Breaking News' },
-  { value: 'hazard', label: 'Weather Alert' },
-  { value: 'informational', label: 'Information' },
+const CARD_TYPE_OPTIONS: { value: CardType; label: string; group: 'objective' | 'alert' }[] = [
+  { value: 'action', label: 'Action Objective', group: 'objective' },
+  { value: 'hazard', label: 'Weather Alert', group: 'alert' },
+  { value: 'breaking_news', label: 'Breaking News', group: 'alert' },
+  { value: 'informational', label: 'Information Alert', group: 'alert' },
 ];
+
+const OBJECTIVE_STATUS_BADGE: Record<ObjectiveStatus, { label: string; className: string }> = {
+  completed: { label: 'Completed', className: 'text-emerald-400' },
+  active: { label: 'Active', className: 'text-amber-300' },
+  pending: { label: 'Pending (Waiting)', className: 'text-orange-400' },
+  awaiting: { label: 'Awaiting', className: 'text-slate-500' },
+};
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   config,
   runtime,
   remainingSeconds,
   progressPercent,
+  objectiveSequence,
+  alertQueue,
   onUpdateConfig,
   onStart,
   onPause,
   onResume,
   onReset,
+  onToggleGlobalMute,
+  onSetAlertPresentationMode,
   onAddCard,
   onUpdateCard,
   onDuplicateCard,
@@ -81,6 +114,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onOpenParticipantView,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('builder');
+  const [listFilter, setListFilter] = useState<ListFilterMode>('all');
   const [selectedCardId, setSelectedCardId] = useState<string | null>(
     () => config.cards[0]?.id ?? null
   );
@@ -94,6 +128,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newChecklistText, setNewChecklistText] = useState<string>('');
   const [previewCheckedIds, setPreviewCheckedIds] = useState<string[]>([]);
   const [confirmRestore, setConfirmRestore] = useState(false);
+
+  const isMuted = Boolean(config.globalMute);
+  const presentationMode: AlertPresentationMode =
+    config.alertPresentationMode === 'split' ? 'split' : 'overlay';
+
+  const objectiveMetaById = useMemo(() => {
+    const map = new Map<string, { sequenceNumber: number; status: ObjectiveStatus }>();
+    for (const entry of objectiveSequence.orderedObjectives) {
+      map.set(entry.card.id, {
+        sequenceNumber: entry.sequenceNumber,
+        status: entry.status,
+      });
+    }
+    return map;
+  }, [objectiveSequence.orderedObjectives]);
 
   const selectedCard = useMemo(
     () => config.cards.find((c) => c.id === selectedCardId) ?? config.cards[0] ?? null,
@@ -113,22 +162,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setDurationInput(formatMMSS(config.totalDurationSeconds));
   }, [config.totalDurationSeconds]);
 
-  const handleCreateNewCard = () => {
+  const handleCreateNewCard = (initialType: CardType = 'action') => {
     const fallbackRemaining = selectedCard
       ? Math.max(0, selectedCard.triggerRemainingSeconds - 15)
       : Math.floor(config.totalDurationSeconds / 2);
 
+    const priority = derivePriorityFromType(initialType);
     const newId = onAddCard({
       triggerRemainingSeconds: Math.min(config.totalDurationSeconds, fallbackRemaining),
-      type: 'action',
-      title: 'New Action Task',
-      description: 'Short description of the physical task to complete.',
-      priority: 'warning',
+      type: initialType,
+      title: initialType === 'action' ? 'New Action Objective' : 'New Weather Alert',
+      description:
+        initialType === 'action'
+          ? 'Short description of the physical task to complete.'
+          : 'Concise emergency warning for participants.',
+      priority,
       mediaType: 'none',
       mediaUrl: '',
       checklistEnabled: false,
       checklistItems: [],
       autoCompleteOnAllChecked: false,
+      sound: getDefaultSoundForCard(initialType, priority),
     });
     setSelectedCardId(newId);
     setPaneMode('edit');
@@ -199,6 +253,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         mediaUrl: objectUrl,
       });
     }
+    e.target.value = '';
+  };
+
+  const getEffectiveSound = (card: ScenarioCard): CardSoundConfig =>
+    card.sound ?? getDefaultSoundForCard(card.type, card.priority);
+
+  const handleUpdateSound = (patch: Partial<CardSoundConfig>) => {
+    if (!selectedCard) return;
+    const current = getEffectiveSound(selectedCard);
+    onUpdateCard(selectedCard.id, {
+      sound: { ...current, ...patch },
+    });
+  };
+
+  const handleAudioFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !selectedCard) return;
+    const objectUrl = URL.createObjectURL(file);
+    handleUpdateSound({
+      enabled: true,
+      profile: 'custom',
+      customUrl: objectUrl,
+      customName: file.name,
+    });
+    e.target.value = '';
+  };
+
+  const handlePreviewSound = () => {
+    if (!selectedCard) return;
+    void unlockAudioContext();
+    void playNotificationSound(getEffectiveSound(selectedCard), { force: true });
   };
 
   // Checklist editor helpers
@@ -244,6 +329,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     () => [...config.cards].sort((a, b) => b.triggerRemainingSeconds - a.triggerRemainingSeconds),
     [config.cards]
   );
+
+  const alertCardsCount = useMemo(
+    () => config.cards.filter((c) => c.type !== 'action').length,
+    [config.cards]
+  );
+
+  const visibleListCards = useMemo(() => {
+    if (listFilter === 'objectives') {
+      return objectiveSequence.orderedObjectives.map((entry) => entry.card);
+    }
+    if (listFilter === 'alerts') {
+      return sortedTimelineCards.filter((c) => c.type !== 'action');
+    }
+    return config.cards;
+  }, [listFilter, objectiveSequence.orderedObjectives, sortedTimelineCards, config.cards]);
 
   return (
     <div className="min-h-screen bg-[#090D14] text-slate-100">
@@ -345,9 +445,54 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span className="text-xs text-slate-400 capitalize">{runtime.status}</span>
                   </div>
                 </div>
+
+                {runtime.status !== 'idle' && (
+                  <>
+                    <div className="hidden h-10 w-px bg-slate-800 md:block" aria-hidden="true" />
+                    <div className="text-xs">
+                      <div className="font-medium text-slate-400">Progress</div>
+                      <div className="mt-1 flex items-center gap-3 font-mono-tabular">
+                        <span className="text-amber-300">
+                          {objectiveSequence.completedCount}/{objectiveSequence.totalCount} objectives
+                        </span>
+                        <span className="text-slate-600" aria-hidden="true">
+                          ·
+                        </span>
+                        <span
+                          className={
+                            alertQueue.unacknowledgedAlerts.length > 0
+                              ? 'text-red-400'
+                              : 'text-slate-400'
+                          }
+                        >
+                          {alertQueue.unacknowledgedAlerts.length} active alert
+                          {alertQueue.unacknowledgedAlerts.length === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onToggleGlobalMute}
+                  title={isMuted ? 'Global audio muted' : 'Global audio enabled'}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    isMuted
+                      ? 'border-red-500/40 bg-red-500/10 text-red-300 hover:bg-red-500/20'
+                      : 'border-slate-700 bg-slate-800/70 text-slate-200 hover:bg-slate-800'
+                  }`}
+                >
+                  {isMuted ? (
+                    <VolumeX className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Volume2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{isMuted ? 'Muted' : 'Audio On'}</span>
+                </button>
+
                 {runtime.status === 'idle' && (
                   <button
                     type="button"
@@ -444,9 +589,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             {/* Two-Column Scenario List + Simplified Editor */}
             <div className="grid gap-6 lg:grid-cols-12 lg:items-start">
-              {/* Left: Scheduled Cards */}
+              {/* Left: Scheduled Cards with Objective Sequence vs Alert Schedule views */}
               <div className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#0F1520]">
-                <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-5 py-3.5">
                   <h2 className="font-display text-sm font-semibold text-white">
                     2. Scenario Timeline ({config.cards.length})
                   </h2>
@@ -460,35 +605,100 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={handleCreateNewCard}
+                      onClick={() =>
+                        handleCreateNewCard(listFilter === 'alerts' ? 'hazard' : 'action')
+                      }
                       className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-950 hover:bg-white transition-colors"
                     >
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Add Card</span>
+                      <span>{listFilter === 'alerts' ? 'Add Alert' : 'Add Card'}</span>
                     </button>
                   </div>
                 </div>
 
-                {config.cards.length === 0 ? (
+                {/* Clear Filter Between Full Timeline, Strict Objective Sequence, and Alert Schedule */}
+                <div className="flex items-center gap-1 border-b border-slate-800/80 bg-[#0B1019]/70 px-4 py-2">
+                  {(
+                    [
+                      { id: 'all', label: `All (${config.cards.length})` },
+                      {
+                        id: 'objectives',
+                        label: `Objectives (${objectiveSequence.totalCount})`,
+                      },
+                      { id: 'alerts', label: `Alerts (${alertCardsCount})` },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setListFilter(tab.id)}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                        listFilter === tab.id
+                          ? 'bg-slate-800 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {listFilter === 'objectives' && (
+                  <div className="border-b border-slate-800/80 bg-amber-500/5 px-4 py-2 text-[11px] leading-relaxed text-amber-200/85">
+                    Objectives run strictly in order (#1 → #{objectiveSequence.totalCount}). If an
+                    earlier objective is incomplete when the next one&apos;s timestamp passes, the
+                    later objective stays Pending until the earlier one is completed.
+                  </div>
+                )}
+
+                {listFilter === 'alerts' && (
+                  <div className="border-b border-slate-800/80 bg-red-500/5 px-4 py-2 text-[11px] leading-relaxed text-red-200/85">
+                    Emergency alerts take highest priority, interrupt active objectives without
+                    losing checklist progress, and queue chronologically until acknowledged.
+                  </div>
+                )}
+
+                {visibleListCards.length === 0 ? (
                   <div className="px-6 py-10 text-center">
-                    <p className="text-sm text-slate-400">No cards scheduled.</p>
+                    <p className="text-sm text-slate-400">
+                      {listFilter === 'objectives'
+                        ? 'No action objectives scheduled.'
+                        : listFilter === 'alerts'
+                        ? 'No emergency alerts scheduled.'
+                        : 'No cards scheduled.'}
+                    </p>
                     <button
                       type="button"
-                      onClick={handleCreateNewCard}
+                      onClick={() =>
+                        handleCreateNewCard(listFilter === 'alerts' ? 'hazard' : 'action')
+                      }
                       className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400"
                     >
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Add First Card</span>
+                      <span>
+                        {listFilter === 'alerts' ? 'Add First Alert' : 'Add First Card'}
+                      </span>
                     </button>
                   </div>
                 ) : (
                   <ul className="divide-y divide-slate-800/80">
-                    {config.cards.map((card, index) => {
+                    {visibleListCards.map((card) => {
+                      const rawIndex = config.cards.findIndex((c) => c.id === card.id);
                       const isSelected = selectedCard?.id === card.id;
                       const checklistCount =
                         card.type === 'action' && card.checklistEnabled
                           ? card.checklistItems?.length ?? 0
                           : 0;
+                      const objMeta = objectiveMetaById.get(card.id);
+                      const isAlertAcked =
+                        card.type !== 'action' && runtime.acknowledgedAlertIds.includes(card.id);
+                      const isAlertActive =
+                        card.type !== 'action' && alertQueue.activeAlert?.id === card.id;
+                      const isAlertQueued =
+                        card.type !== 'action' &&
+                        !isAlertActive &&
+                        alertQueue.unacknowledgedAlerts.some((a) => a.id === card.id);
+                      const soundEnabled = getEffectiveSound(card).enabled;
 
                       return (
                         <li
@@ -501,7 +711,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               onClick={() => setSelectedCardId(card.id)}
                               className="min-w-0 flex-1 text-left"
                             >
-                              <div className="flex items-center gap-2 text-xs">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                                 <span className="font-mono-tabular font-semibold text-amber-400">
                                   {formatMMSS(card.triggerRemainingSeconds)}
                                 </span>
@@ -511,13 +721,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <span
                                   className={
                                     card.type === 'action'
-                                      ? 'text-amber-300'
+                                      ? 'font-medium text-amber-300'
                                       : card.type === 'breaking_news'
-                                      ? 'text-red-400'
-                                      : 'text-slate-400'
+                                      ? 'font-semibold text-red-400'
+                                      : card.type === 'hazard'
+                                      ? 'font-semibold text-amber-400'
+                                      : 'font-medium text-sky-400'
                                   }
                                 >
-                                  {CARD_TYPE_KICKER[card.type]}
+                                  {objMeta
+                                    ? `Objective #${objMeta.sequenceNumber}`
+                                    : CARD_TYPE_KICKER[card.type]}
                                 </span>
                                 {checklistCount > 0 && (
                                   <>
@@ -529,9 +743,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     </span>
                                   </>
                                 )}
+                                {soundEnabled && (
+                                  <Bell
+                                    className="h-3 w-3 text-slate-500"
+                                    aria-label="Notification sound enabled"
+                                  />
+                                )}
                               </div>
-                              <div className="mt-0.5 truncate text-sm font-medium text-white">
-                                {card.title}
+                              <div className="mt-0.5 flex items-center justify-between gap-2">
+                                <span className="truncate text-sm font-medium text-white">
+                                  {card.title}
+                                </span>
+                                {runtime.status !== 'idle' && objMeta && (
+                                  <span
+                                    className={`text-[10px] font-semibold uppercase tracking-wider shrink-0 ${
+                                      OBJECTIVE_STATUS_BADGE[objMeta.status].className
+                                    }`}
+                                  >
+                                    {OBJECTIVE_STATUS_BADGE[objMeta.status].label}
+                                  </span>
+                                )}
+                                {runtime.status !== 'idle' && card.type !== 'action' && (
+                                  <span
+                                    className={`text-[10px] font-semibold uppercase tracking-wider shrink-0 ${
+                                      isAlertAcked
+                                        ? 'text-emerald-400'
+                                        : isAlertActive
+                                        ? 'text-red-400'
+                                        : isAlertQueued
+                                        ? 'text-orange-400'
+                                        : 'text-slate-500'
+                                    }`}
+                                  >
+                                    {isAlertAcked
+                                      ? 'Acknowledged'
+                                      : isAlertActive
+                                      ? 'Active'
+                                      : isAlertQueued
+                                      ? 'Queued'
+                                      : 'Scheduled'}
+                                  </span>
+                                )}
                               </div>
                             </button>
 
@@ -539,7 +791,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onMoveCard(card.id, 'up')}
-                                disabled={index === 0}
+                                disabled={rawIndex <= 0}
                                 aria-label="Move up"
                                 className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-30"
                               >
@@ -548,7 +800,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onMoveCard(card.id, 'down')}
-                                disabled={index === config.cards.length - 1}
+                                disabled={rawIndex === config.cards.length - 1}
                                 aria-label="Move down"
                                 className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-30"
                               >
@@ -651,19 +903,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <button
                                   key={opt.value}
                                   type="button"
-                                  onClick={() =>
+                                  onClick={() => {
+                                    const nextPriority = derivePriorityFromType(opt.value);
+                                    const existingSound = selectedCard.sound;
+                                    const shouldUpdateSound =
+                                      !existingSound || existingSound.profile !== 'custom';
                                     onUpdateCard(selectedCard.id, {
                                       type: opt.value,
-                                      priority: derivePriorityFromType(opt.value),
-                                    })
-                                  }
+                                      priority: nextPriority,
+                                      sound: shouldUpdateSound
+                                        ? {
+                                            ...getDefaultSoundForCard(opt.value, nextPriority),
+                                            enabled: existingSound?.enabled ?? true,
+                                            volume: existingSound?.volume ?? getDefaultSoundForCard(opt.value, nextPriority).volume,
+                                          }
+                                        : existingSound,
+                                    });
+                                  }}
                                   className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors ${
                                     selectedCard.type === opt.value
-                                      ? 'border-amber-400 bg-amber-500/15 text-white'
+                                      ? opt.group === 'alert'
+                                        ? 'border-red-400 bg-red-500/15 text-white'
+                                        : 'border-amber-400 bg-amber-500/15 text-white'
                                       : 'border-slate-700 bg-[#090D14] text-slate-300 hover:border-slate-600'
                                   }`}
                                 >
-                                  {opt.label}
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span>{opt.label}</span>
+                                    <span className="text-[10px] uppercase tracking-wider text-slate-500">
+                                      {opt.group === 'alert' ? 'Alert' : 'Task'}
+                                    </span>
+                                  </div>
                                 </button>
                               ))}
                             </div>
@@ -990,6 +1260,158 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </div>
                           )}
                         </div>
+
+                        {/* Notification Sound Configuration */}
+                        {(() => {
+                          const sound = getEffectiveSound(selectedCard);
+                          return (
+                            <div className="border-t border-slate-800 pt-4">
+                              <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div>
+                                  <span className="text-xs font-medium text-slate-300">
+                                    Notification Sound
+                                  </span>
+                                  <div className="text-[11px] text-slate-500">
+                                    Plays once when this card first triggers
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={handlePreviewSound}
+                                    disabled={!sound.enabled}
+                                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                                  >
+                                    <Play className="h-3 w-3" aria-hidden="true" />
+                                    <span>Preview</span>
+                                  </button>
+
+                                  <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090D14] p-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateSound({ enabled: true })}
+                                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                                        sound.enabled
+                                          ? 'bg-slate-800 text-white'
+                                          : 'text-slate-400 hover:text-slate-200'
+                                      }`}
+                                    >
+                                      On
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateSound({ enabled: false })}
+                                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                                        !sound.enabled
+                                          ? 'bg-slate-800 text-white'
+                                          : 'text-slate-400 hover:text-slate-200'
+                                      }`}
+                                    >
+                                      Off
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {sound.enabled && (
+                                <div className="mt-3 space-y-3 rounded-lg border border-slate-800 bg-[#0B1019] p-3.5">
+                                  <div className="grid gap-3 sm:grid-cols-2">
+                                    <div>
+                                      <label
+                                        htmlFor="card-sound-profile"
+                                        className="block text-[11px] font-medium text-slate-400"
+                                      >
+                                        Sound Profile
+                                      </label>
+                                      <select
+                                        id="card-sound-profile"
+                                        value={sound.profile}
+                                        onChange={(e) =>
+                                          handleUpdateSound({
+                                            profile: e.target.value as SoundProfileId,
+                                          })
+                                        }
+                                        className="mt-1 w-full rounded-lg border border-slate-700 bg-[#090D14] px-3 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                                      >
+                                        {SOUND_PROFILE_OPTIONS.map((opt) => (
+                                          <option key={opt.id} value={opt.id}>
+                                            {opt.label}
+                                          </option>
+                                        ))}
+                                        {sound.customUrl && (
+                                          <option value="custom">
+                                            Custom: {sound.customName || 'Uploaded Audio'}
+                                          </option>
+                                        )}
+                                      </select>
+                                    </div>
+
+                                    <div>
+                                      <div className="flex items-center justify-between text-[11px] font-medium text-slate-400">
+                                        <label htmlFor="card-sound-volume">Volume</label>
+                                        <span className="font-mono-tabular text-slate-300">
+                                          {Math.round(sound.volume * 100)}%
+                                        </span>
+                                      </div>
+                                      <input
+                                        id="card-sound-volume"
+                                        type="range"
+                                        min={0}
+                                        max={100}
+                                        step={5}
+                                        value={Math.round(sound.volume * 100)}
+                                        onChange={(e) =>
+                                          handleUpdateSound({
+                                            volume: Number(e.target.value) / 100,
+                                          })
+                                        }
+                                        className="mt-2 w-full accent-amber-500 cursor-pointer"
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700">
+                                      <Music className="h-3.5 w-3.5" aria-hidden="true" />
+                                      <span>
+                                        {sound.customName
+                                          ? 'Replace Custom Audio'
+                                          : 'Upload Custom Audio'}
+                                      </span>
+                                      <input
+                                        type="file"
+                                        accept="audio/*"
+                                        onChange={handleAudioFileUpload}
+                                        className="hidden"
+                                      />
+                                    </label>
+
+                                    {sound.customUrl && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const fallback = getDefaultSoundForCard(
+                                            selectedCard.type,
+                                            selectedCard.priority
+                                          );
+                                          handleUpdateSound({
+                                            profile: fallback.profile,
+                                            customUrl: undefined,
+                                            customName: undefined,
+                                          });
+                                        }}
+                                        className="text-xs text-slate-400 hover:text-red-400"
+                                      >
+                                        Clear custom file
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
                   </>
@@ -1054,6 +1476,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </button>
                     </div>
                   )}
+                </div>
+              </div>
+
+              <div className="border-t border-slate-800 pt-4">
+                <div className="text-xs font-medium text-slate-300">
+                  Emergency Alert Presentation Layout
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Choose how emergency alerts appear when an action objective is active.
+                </p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => onSetAlertPresentationMode('overlay')}
+                    className={`flex items-start gap-3 rounded-lg border p-3.5 text-left transition-colors ${
+                      presentationMode === 'overlay'
+                        ? 'border-amber-400 bg-amber-500/10 text-white'
+                        : 'border-slate-700 bg-[#090D14] text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <Layers className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+                    <div>
+                      <div className="text-xs font-semibold">Full-Screen Popup (Default)</div>
+                      <div className="mt-0.5 text-[11px] text-slate-400">
+                        Alert overlays the screen until acknowledged while objective state is preserved underneath.
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSetAlertPresentationMode('split')}
+                    className={`flex items-start gap-3 rounded-lg border p-3.5 text-left transition-colors ${
+                      presentationMode === 'split'
+                        ? 'border-amber-400 bg-amber-500/10 text-white'
+                        : 'border-slate-700 bg-[#090D14] text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <Columns2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+                    <div>
+                      <div className="text-xs font-semibold">Split-Screen (Optional)</div>
+                      <div className="mt-0.5 text-[11px] text-slate-400">
+                        Alert and video dominate one side while the current objective checklist remains visible.
+                      </div>
+                    </div>
+                  </button>
                 </div>
               </div>
             </div>

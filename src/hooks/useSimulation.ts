@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_SIMULATION_CONFIG } from '../data/defaultScenarios';
+import { DEFAULT_SIMULATION_CONFIG, getDefaultSoundForCard } from '../data/defaultScenarios';
 import {
+  AlertPresentationMode,
   FloodStage,
   ScenarioCard,
   SimulationConfig,
   SimulationRuntime,
 } from '../types/simulation';
+import { playNotificationSound, unlockAudioContext } from '../utils/audio';
+import {
+  computeAlertQueue,
+  computeObjectiveSequence,
+  sortCardsChronologically,
+} from '../utils/sequencing';
 import { createId, getEffectiveUrgencyThresholds } from '../utils/time';
 import { computeInterpolatedWaterLevel } from '../utils/water';
 
@@ -21,11 +28,8 @@ const INITIAL_RUNTIME: SimulationRuntime = {
   acknowledgedAlertIds: [],
   completedTaskIds: [],
   checkedItemsByCard: {},
+  playedSoundCardIds: [],
 };
-
-function sortCardsDescending(cards: ScenarioCard[]): ScenarioCard[] {
-  return [...cards].sort((a, b) => b.triggerRemainingSeconds - a.triggerRemainingSeconds);
-}
 
 function sortStagesAscending(stages: FloodStage[]): FloodStage[] {
   return [...stages].sort((a, b) => a.thresholdPercent - b.thresholdPercent);
@@ -49,6 +53,8 @@ function loadInitialConfig(): SimulationConfig {
           ? sortStagesAscending(parsed.floodStages)
           : DEFAULT_SIMULATION_CONFIG.floodStages,
       urgencyThresholds: parsed.urgencyThresholds,
+      alertPresentationMode: parsed.alertPresentationMode === 'split' ? 'split' : 'overlay',
+      globalMute: Boolean(parsed.globalMute),
     };
   } catch {
     return DEFAULT_SIMULATION_CONFIG;
@@ -67,6 +73,7 @@ function loadInitialRuntime(): SimulationRuntime {
       acknowledgedAlertIds: parsed.acknowledgedAlertIds ?? [],
       completedTaskIds: parsed.completedTaskIds ?? [],
       checkedItemsByCard: parsed.checkedItemsByCard ?? {},
+      playedSoundCardIds: parsed.playedSoundCardIds ?? [],
     };
   } catch {
     return INITIAL_RUNTIME;
@@ -78,15 +85,17 @@ export function useSimulation() {
   const [runtime, setRuntimeState] = useState<SimulationRuntime>(loadInitialRuntime);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  // Sequential queue for incoming overlap animations (~1.6s each)
-  const [incomingAnimationQueue, setIncomingAnimationQueue] = useState<string[]>([]);
-
-  // Participant-controlled view pointers (never alter resolution state)
-  const [inspectedObjectiveId, setInspectedObjectiveId] = useState<string | null>(null);
-  const [inspectedAlertId, setInspectedAlertId] = useState<string | null>(null);
+  // Brief emphasis notification when a new alert arrives behind an active unacknowledged alert
+  const [incomingQueuedAlertId, setIncomingQueuedAlertId] = useState<string | null>(null);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
   const prevTriggeredRef = useRef<string[]>(runtime.triggeredCardIds);
+  const playedSoundSetRef = useRef<Set<string>>(new Set(runtime.playedSoundCardIds));
+
+  // Keep local ref in sync if runtime resets or syncs from another tab
+  useEffect(() => {
+    playedSoundSetRef.current = new Set(runtime.playedSoundCardIds);
+  }, [runtime.playedSoundCardIds]);
 
   const broadcast = useCallback((type: 'config' | 'runtime', payload: unknown) => {
     try {
@@ -104,6 +113,8 @@ export function useSimulation() {
           ...next,
           cards: next.cards,
           floodStages: sortStagesAscending(next.floodStages),
+          alertPresentationMode: next.alertPresentationMode === 'split' ? 'split' : 'overlay',
+          globalMute: Boolean(next.globalMute),
         };
         try {
           localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(normalized));
@@ -143,7 +154,11 @@ export function useSimulation() {
         if (event.data.type === 'config') {
           setConfigState(event.data.payload);
         } else if (event.data.type === 'runtime') {
-          setRuntimeState(event.data.payload);
+          setRuntimeState({
+            ...INITIAL_RUNTIME,
+            ...event.data.payload,
+            playedSoundCardIds: event.data.payload?.playedSoundCardIds ?? [],
+          });
         }
       };
     }
@@ -157,7 +172,12 @@ export function useSimulation() {
         }
       } else if (e.key === RUNTIME_STORAGE_KEY && e.newValue) {
         try {
-          setRuntimeState(JSON.parse(e.newValue));
+          const parsed = JSON.parse(e.newValue);
+          setRuntimeState({
+            ...INITIAL_RUNTIME,
+            ...parsed,
+            playedSoundCardIds: parsed?.playedSoundCardIds ?? [],
+          });
         } catch {
           // ignore
         }
@@ -213,7 +233,25 @@ export function useSimulation() {
   const progressPercent =
     totalDurationMs > 0 ? Math.min(100, (elapsedMs / totalDurationMs) * 100) : 0;
 
-  // Trigger scheduled cards strictly by simulation clock
+  // Helper to fire trigger sounds strictly once per card ID
+  const fireSoundsForCards = useCallback(
+    (cardIds: string[], cardsSnapshot: ScenarioCard[], globalMute: boolean | undefined) => {
+      const newlyPlayed: string[] = [];
+      for (const id of cardIds) {
+        if (playedSoundSetRef.current.has(id)) continue;
+        playedSoundSetRef.current.add(id);
+        newlyPlayed.push(id);
+        const card = cardsSnapshot.find((c) => c.id === id);
+        if (!card) continue;
+        const soundConfig = card.sound ?? getDefaultSoundForCard(card.type, card.priority);
+        void playNotificationSound(soundConfig, { globalMute });
+      }
+      return newlyPlayed;
+    },
+    []
+  );
+
+  // Trigger scheduled cards strictly by simulation clock (independent of acknowledgments or completion)
   useEffect(() => {
     if (runtime.status !== 'running') return;
 
@@ -230,7 +268,7 @@ export function useSimulation() {
       return;
     }
 
-    const orderedCards = sortCardsDescending(config.cards);
+    const orderedCards = sortCardsChronologically(config.cards);
     const newlyTriggered: string[] = [];
 
     for (const card of orderedCards) {
@@ -245,11 +283,15 @@ export function useSimulation() {
     }
 
     if (newlyTriggered.length > 0) {
+      const newlyPlayed = fireSoundsForCards(newlyTriggered, config.cards, config.globalMute);
+
       setRuntime((prev) => {
-        const merged = Array.from(new Set([...prev.triggeredCardIds, ...newlyTriggered]));
+        const mergedTriggered = Array.from(new Set([...prev.triggeredCardIds, ...newlyTriggered]));
+        const mergedPlayed = Array.from(new Set([...prev.playedSoundCardIds, ...newlyPlayed]));
         return {
           ...prev,
-          triggeredCardIds: merged,
+          triggeredCardIds: mergedTriggered,
+          playedSoundCardIds: mergedPlayed,
         };
       });
     }
@@ -261,88 +303,35 @@ export function useSimulation() {
     totalDurationMs,
     config.cards,
     config.totalDurationSeconds,
+    config.globalMute,
+    fireSoundsForCards,
     setRuntime,
   ]);
 
-  // Separate triggered cards into Objectives vs Weather Alerts
-  const triggeredCards = useMemo(() => {
-    return runtime.triggeredCardIds
-      .map((id) => config.cards.find((c) => c.id === id))
-      .filter((c): c is ScenarioCard => Boolean(c));
-  }, [runtime.triggeredCardIds, config.cards]);
+  // Strict Sequential Objective Progression
+  const objectiveSequence = useMemo(
+    () =>
+      computeObjectiveSequence(
+        config.cards,
+        runtime.triggeredCardIds,
+        runtime.completedTaskIds
+      ),
+    [config.cards, runtime.triggeredCardIds, runtime.completedTaskIds]
+  );
 
-  const objectiveQueue = useMemo(() => {
-    return triggeredCards.filter(
-      (c) => c.type === 'action' && !runtime.completedTaskIds.includes(c.id)
-    );
-  }, [triggeredCards, runtime.completedTaskIds]);
+  // Highest-Priority Chronological Emergency Alert Queue
+  const alertQueue = useMemo(
+    () =>
+      computeAlertQueue(
+        config.cards,
+        runtime.triggeredCardIds,
+        runtime.acknowledgedAlertIds
+      ),
+    [config.cards, runtime.triggeredCardIds, runtime.acknowledgedAlertIds]
+  );
 
-  const unacknowledgedAlerts = useMemo(() => {
-    return triggeredCards.filter(
-      (c) => c.type !== 'action' && !runtime.acknowledgedAlertIds.includes(c.id)
-    );
-  }, [triggeredCards, runtime.acknowledgedAlertIds]);
-
-  const primaryObjective = objectiveQueue[0] ?? null;
-  const primaryAlert = unacknowledgedAlerts[0] ?? null;
-
-  // Determine what is currently displayed in the central card area
-  const displayedContext = useMemo(() => {
-    // 1. If participant explicitly opened an unacknowledged alert to inspect
-    if (inspectedAlertId) {
-      const foundAlert = unacknowledgedAlerts.find((a) => a.id === inspectedAlertId);
-      if (foundAlert) {
-        return {
-          mode: 'alert' as const,
-          card: foundAlert,
-          isPrimaryObjective: false,
-          objectiveIndex: -1,
-        };
-      }
-    }
-
-    // 2. If unresolved objectives exist, show the inspected or oldest primary objective
-    if (objectiveQueue.length > 0) {
-      const target =
-        (inspectedObjectiveId &&
-          objectiveQueue.find((o) => o.id === inspectedObjectiveId)) ||
-        primaryObjective;
-      const idx = target ? objectiveQueue.findIndex((o) => o.id === target.id) : 0;
-      return {
-        mode: 'objective' as const,
-        card: target,
-        isPrimaryObjective: Boolean(target && primaryObjective && target.id === primaryObjective.id),
-        objectiveIndex: idx,
-      };
-    }
-
-    // 3. Otherwise, if unacknowledged weather alerts exist, show the oldest one
-    if (primaryAlert) {
-      return {
-        mode: 'alert' as const,
-        card: primaryAlert,
-        isPrimaryObjective: false,
-        objectiveIndex: -1,
-      };
-    }
-
-    // 4. Otherwise timer-first empty stage
-    return {
-      mode: 'none' as const,
-      card: null,
-      isPrimaryObjective: false,
-      objectiveIndex: -1,
-    };
-  }, [
-    inspectedAlertId,
-    inspectedObjectiveId,
-    unacknowledgedAlerts,
-    objectiveQueue,
-    primaryObjective,
-    primaryAlert,
-  ]);
-
-  // Enqueue incoming overlap animations sequentially whenever new cards arrive while another card is active
+  // When a new alert arrives while another alert is already active & unacknowledged,
+  // briefly emphasize the incoming alert without overwriting the active one.
   useEffect(() => {
     const prevIds = prevTriggeredRef.current;
     const currentIds = runtime.triggeredCardIds;
@@ -351,121 +340,63 @@ export function useSimulation() {
 
     if (runtime.status !== 'running' || addedIds.length === 0) return;
 
-    // Check whether an older card was already unresolved/unacknowledged before these addedIds
-    const hadPriorActiveCard = prevIds.some((id) => {
+    const priorUnackedAlertExists = prevIds.some((id) => {
       const c = config.cards.find((card) => card.id === id);
-      if (!c) return false;
-      if (c.type === 'action') return !runtime.completedTaskIds.includes(id);
-      return !runtime.acknowledgedAlertIds.includes(id);
+      return Boolean(c && c.type !== 'action' && !runtime.acknowledgedAlertIds.includes(id));
     });
 
-    if (hadPriorActiveCard) {
-      setIncomingAnimationQueue((prev) =>
-        Array.from(new Set([...prev, ...addedIds]))
-      );
-    } else if (addedIds.length > 1) {
-      // If multiple trigger on the exact same tick from idle, overlap the subsequent ones
-      setIncomingAnimationQueue((prev) =>
-        Array.from(new Set([...prev, ...addedIds.slice(1)]))
-      );
-    }
-  }, [
-    runtime.triggeredCardIds,
-    runtime.status,
-    runtime.completedTaskIds,
-    runtime.acknowledgedAlertIds,
-    config.cards,
-  ]);
+    const newlyAddedAlerts = addedIds
+      .map((id) => config.cards.find((c) => c.id === id))
+      .filter((c): c is ScenarioCard => Boolean(c && c.type !== 'action'));
 
-  // Drain incomingAnimationQueue one card at a time (~1.6s per overlap)
-  const activeIncomingCardId = incomingAnimationQueue[0] ?? null;
+    if (priorUnackedAlertExists && newlyAddedAlerts.length > 0) {
+      setIncomingQueuedAlertId(newlyAddedAlerts[newlyAddedAlerts.length - 1].id);
+    } else if (newlyAddedAlerts.length > 1) {
+      setIncomingQueuedAlertId(newlyAddedAlerts[newlyAddedAlerts.length - 1].id);
+    }
+  }, [runtime.triggeredCardIds, runtime.status, runtime.acknowledgedAlertIds, config.cards]);
 
   useEffect(() => {
-    if (!activeIncomingCardId) return;
+    if (!incomingQueuedAlertId) return;
     if (runtime.status === 'idle' || runtime.status === 'completed') {
-      setIncomingAnimationQueue([]);
+      setIncomingQueuedAlertId(null);
       return;
     }
-    if (runtime.status === 'paused') {
-      return;
-    }
-
     const timerId = window.setTimeout(() => {
-      setIncomingAnimationQueue((prev) => prev.slice(1));
-    }, 1600);
+      setIncomingQueuedAlertId(null);
+    }, 3200);
+    return () => clearTimeout(timerId);
+  }, [incomingQueuedAlertId, runtime.status]);
 
-    return () => {
-      clearTimeout(timerId);
-    };
-  }, [activeIncomingCardId, runtime.status]);
+  const incomingQueuedAlert = useMemo(() => {
+    if (!incomingQueuedAlertId) return null;
+    if (alertQueue.activeAlert?.id === incomingQueuedAlertId) return null;
+    if (runtime.acknowledgedAlertIds.includes(incomingQueuedAlertId)) return null;
+    return config.cards.find((c) => c.id === incomingQueuedAlertId) ?? null;
+  }, [incomingQueuedAlertId, alertQueue.activeAlert, runtime.acknowledgedAlertIds, config.cards]);
 
-  const activeIncomingCard = useMemo(() => {
-    if (!activeIncomingCardId) return null;
-    const card = config.cards.find((c) => c.id === activeIncomingCardId);
-    if (!card) return null;
-    if (card.type === 'action' && runtime.completedTaskIds.includes(card.id)) return null;
-    if (card.type !== 'action' && runtime.acknowledgedAlertIds.includes(card.id)) return null;
-    return card;
-  }, [activeIncomingCardId, config.cards, runtime.completedTaskIds, runtime.acknowledgedAlertIds]);
-
-  const dismissIncomingOverlap = useCallback(() => {
-    setIncomingAnimationQueue((prev) => prev.slice(1));
+  const dismissIncomingAlertPulse = useCallback(() => {
+    setIncomingQueuedAlertId(null);
   }, []);
-
-  // Navigation controls for unresolved Objectives & reviewing Alerts
-  const navigateObjectives = useCallback(
-    (direction: 'prev' | 'next') => {
-      if (objectiveQueue.length <= 1) return;
-      setInspectedAlertId(null);
-      const currentIdx =
-        displayedContext.mode === 'objective' && displayedContext.objectiveIndex >= 0
-          ? displayedContext.objectiveIndex
-          : 0;
-      const targetIdx =
-        direction === 'prev'
-          ? Math.max(0, currentIdx - 1)
-          : Math.min(objectiveQueue.length - 1, currentIdx + 1);
-      setInspectedObjectiveId(targetIdx === 0 ? null : objectiveQueue[targetIdx].id);
-    },
-    [objectiveQueue, displayedContext]
-  );
-
-  const returnToPrimaryObjective = useCallback(() => {
-    setInspectedAlertId(null);
-    setInspectedObjectiveId(null);
-  }, []);
-
-  const inspectAlert = useCallback((alertId: string) => {
-    setIncomingAnimationQueue((prev) => prev.filter((id) => id !== alertId));
-    setInspectedAlertId(alertId);
-  }, []);
-
-  const inspectObjective = useCallback(
-    (objectiveId: string) => {
-      setIncomingAnimationQueue((prev) => prev.filter((id) => id !== objectiveId));
-      setInspectedAlertId(null);
-      if (primaryObjective && objectiveId === primaryObjective.id) {
-        setInspectedObjectiveId(null);
-      } else {
-        setInspectedObjectiveId(objectiveId);
-      }
-    },
-    [primaryObjective]
-  );
 
   // Simulation controls
   const startSimulation = useCallback(() => {
+    // Unlock audio context immediately on facilitator's Start gesture
+    void unlockAudioContext();
+
     const startEpoch = Date.now();
-    const orderedCards = sortCardsDescending(config.cards);
+    const orderedCards = sortCardsChronologically(config.cards);
     const immediateIds = orderedCards
       .filter((c) => c.triggerRemainingSeconds >= config.totalDurationSeconds)
       .map((c) => c.id);
 
+    playedSoundSetRef.current = new Set();
     prevTriggeredRef.current = immediateIds;
-    setIncomingAnimationQueue([]);
-    setInspectedObjectiveId(null);
-    setInspectedAlertId(null);
+    setIncomingQueuedAlertId(null);
     setNowMs(startEpoch);
+
+    const newlyPlayed = fireSoundsForCards(immediateIds, config.cards, config.globalMute);
+
     setRuntime({
       status: 'running',
       accumulatedElapsedMs: 0,
@@ -474,8 +405,9 @@ export function useSimulation() {
       acknowledgedAlertIds: [],
       completedTaskIds: [],
       checkedItemsByCard: {},
+      playedSoundCardIds: newlyPlayed,
     });
-  }, [config.cards, config.totalDurationSeconds, setRuntime]);
+  }, [config.cards, config.totalDurationSeconds, config.globalMute, fireSoundsForCards, setRuntime]);
 
   const pauseSimulation = useCallback(() => {
     if (runtime.status !== 'running' || runtime.anchorEpochMs === null) return;
@@ -495,6 +427,7 @@ export function useSimulation() {
 
   const resumeSimulation = useCallback(() => {
     if (runtime.status !== 'paused') return;
+    void unlockAudioContext();
     const resumeEpoch = Date.now();
     setNowMs(resumeEpoch);
     setRuntime((prev) => ({
@@ -505,19 +438,17 @@ export function useSimulation() {
   }, [runtime.status, setRuntime]);
 
   const resetSimulation = useCallback(() => {
+    playedSoundSetRef.current = new Set();
     prevTriggeredRef.current = [];
-    setIncomingAnimationQueue([]);
-    setInspectedObjectiveId(null);
-    setInspectedAlertId(null);
+    setIncomingQueuedAlertId(null);
     setNowMs(Date.now());
     setRuntime(INITIAL_RUNTIME);
   }, [setRuntime]);
 
-  // Acknowledge Weather Alert (never affects objective queue or completion)
+  // Acknowledge Emergency Alert (never alters objective sequence or checklist progress)
   const acknowledgeAlert = useCallback(
     (alertId: string) => {
-      setIncomingAnimationQueue((prev) => prev.filter((id) => id !== alertId));
-      setInspectedAlertId((prev) => (prev === alertId ? null : prev));
+      setIncomingQueuedAlertId((prev) => (prev === alertId ? null : prev));
       setRuntime((prev) => ({
         ...prev,
         acknowledgedAlertIds: prev.acknowledgedAlertIds.includes(alertId)
@@ -528,12 +459,9 @@ export function useSimulation() {
     [setRuntime]
   );
 
-  // Complete Objective (explicitly removes from objectiveQueue and promotes next oldest objective)
+  // Explicitly Complete Active Objective (advances sequence immediately if next objective's time passed)
   const completeObjectiveCard = useCallback(
     (cardId: string) => {
-      setIncomingAnimationQueue((prev) => prev.filter((id) => id !== cardId));
-      setInspectedObjectiveId(null);
-      setInspectedAlertId(null);
       setRuntime((prev) => ({
         ...prev,
         completedTaskIds: prev.completedTaskIds.includes(cardId)
@@ -548,7 +476,6 @@ export function useSimulation() {
   const toggleChecklistItem = useCallback(
     (cardId: string, itemId: string) => {
       const card = config.cards.find((c) => c.id === cardId);
-      let didAutoComplete = false;
       setRuntime((prev) => {
         const currentChecked = prev.checkedItemsByCard[cardId] ?? [];
         const exists = currentChecked.includes(itemId);
@@ -569,7 +496,6 @@ export function useSimulation() {
           nextChecked.length >= totalItems;
 
         if (shouldAutoComplete) {
-          didAutoComplete = true;
           return {
             ...prev,
             checkedItemsByCard: nextMap,
@@ -584,18 +510,36 @@ export function useSimulation() {
           checkedItemsByCard: nextMap,
         };
       });
-      if (didAutoComplete) {
-        setInspectedObjectiveId(null);
-        setInspectedAlertId(null);
-      }
     },
     [config.cards, setRuntime]
+  );
+
+  const toggleGlobalMute = useCallback(() => {
+    void unlockAudioContext();
+    setConfig((prev) => ({
+      ...prev,
+      globalMute: !prev.globalMute,
+    }));
+  }, [setConfig]);
+
+  const setAlertPresentationMode = useCallback(
+    (mode: AlertPresentationMode) => {
+      setConfig((prev) => ({
+        ...prev,
+        alertPresentationMode: mode,
+      }));
+    },
+    [setConfig]
   );
 
   // Admin scenario CRUD
   const addCard = useCallback(
     (card: Omit<ScenarioCard, 'id'>) => {
-      const newCard: ScenarioCard = { ...card, id: createId('card') };
+      const newCard: ScenarioCard = {
+        ...card,
+        id: createId('card'),
+        sound: card.sound ?? getDefaultSoundForCard(card.type, card.priority),
+      };
       setConfig((prev) => ({
         ...prev,
         cards: [...prev.cards, newCard],
@@ -632,6 +576,7 @@ export function useSimulation() {
             ...item,
             id: createId('item'),
           })),
+          sound: source.sound ? { ...source.sound } : undefined,
         };
         const nextCards = [...prev.cards];
         nextCards.splice(index + 1, 0, copy);
@@ -671,7 +616,7 @@ export function useSimulation() {
   const sortCardsByTimeline = useCallback(() => {
     setConfig((prev) => ({
       ...prev,
-      cards: sortCardsDescending(prev.cards),
+      cards: sortCardsChronologically(prev.cards),
     }));
   }, [setConfig]);
 
@@ -720,16 +665,10 @@ export function useSimulation() {
     urgencyThresholds,
     currentFloodStage,
     currentFloodStageIndex,
-    objectiveQueue,
-    unacknowledgedAlerts,
-    primaryObjective,
-    displayedContext,
-    activeIncomingCard,
-    dismissIncomingOverlap,
-    navigateObjectives,
-    returnToPrimaryObjective,
-    inspectAlert,
-    inspectObjective,
+    objectiveSequence,
+    alertQueue,
+    incomingQueuedAlert,
+    dismissIncomingAlertPulse,
     startSimulation,
     pauseSimulation,
     resumeSimulation,
@@ -737,6 +676,8 @@ export function useSimulation() {
     acknowledgeAlert,
     completeObjectiveCard,
     toggleChecklistItem,
+    toggleGlobalMute,
+    setAlertPresentationMode,
     addCard,
     updateCard,
     duplicateCard,
