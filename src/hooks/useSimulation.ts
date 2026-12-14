@@ -8,6 +8,7 @@ import {
   SimulationRuntime,
 } from '../types/simulation';
 import { playNotificationSound, unlockAudioContext } from '../utils/audio';
+import { resetSharedVideoState } from '../utils/sharedVideo';
 import {
   computeAlertQueue,
   computeObjectiveSequence,
@@ -405,6 +406,7 @@ export function useSimulation() {
     playedSoundSetRef.current = new Set();
     prevTriggeredRef.current = immediateIds;
     setIncomingQueuedAlertId(null);
+    resetSharedVideoState();
     setNowMs(startEpoch);
 
     const newlyPlayed = fireSoundsForCards(immediateIds, config.cards, config.globalMute);
@@ -454,6 +456,7 @@ export function useSimulation() {
     prevTriggeredRef.current = [];
     setIncomingQueuedAlertId(null);
     setPlayingAlertSoundCardIds([]);
+    resetSharedVideoState();
     setNowMs(Date.now());
     setRuntime(INITIAL_RUNTIME);
   }, [setRuntime]);

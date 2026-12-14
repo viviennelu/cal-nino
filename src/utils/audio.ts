@@ -1,4 +1,5 @@
 import { CardSoundConfig, SoundProfileId } from '../types/simulation';
+import { unlockSharedVideoElement } from './sharedVideo';
 
 let sharedAudioCtx: AudioContext | null = null;
 let mediaElementUnlocked = false;
@@ -22,6 +23,9 @@ function getAudioContext(): AudioContext | null {
  */
 export async function unlockAudioContext(): Promise<boolean> {
   if (typeof window === 'undefined') return false;
+
+  // Unlock the single persistent <video> element inside the same user gesture (critical for iPadOS/iOS Safari)
+  unlockSharedVideoElement();
 
   if (!mediaElementUnlocked) {
     try {

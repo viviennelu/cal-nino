@@ -412,6 +412,9 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
                   card={activeObjective}
                   interactive
                   variant="split"
+                  isOccluded={
+                    activeAlert.mediaType === 'video' && Boolean(activeAlert.mediaUrl?.trim())
+                  }
                   checkedItemIds={runtime.checkedItemsByCard[activeObjective.id] ?? []}
                   onToggleChecklistItem={onToggleChecklistItem}
                   onCompleteObjective={onCompleteObjectiveCard}
@@ -468,6 +471,7 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
                   onToggleChecklistItem={onToggleChecklistItem}
                   onCompleteObjective={onCompleteObjectiveCard}
                   pauseMedia={showOverlayAlert || runtime.status === 'paused'}
+                  isOccluded={showOverlayAlert}
                   waitForAlertSound={playingAlertSoundCardIds.includes(activeObjective.id)}
                   statusHint={
                     objectiveSequence.activeObjectiveNumber

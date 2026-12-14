@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,6 +9,12 @@ import {
   Square,
 } from 'lucide-react';
 import { CardType, ScenarioCard } from '../types/simulation';
+import {
+  claimSharedVideoElement,
+  pauseSharedVideoIfOwned,
+  playSharedVideoUnmuted,
+  releaseSharedVideoElement,
+} from '../utils/sharedVideo';
 
 interface ScenarioCardViewProps {
   card: ScenarioCard;
@@ -19,6 +25,8 @@ interface ScenarioCardViewProps {
   onCompleteObjective?: (cardId: string) => void;
   statusHint?: string;
   pauseMedia?: boolean;
+  /** True when a higher-priority overlay covers this card so the overlay keeps ownership of the shared video element. */
+  isOccluded?: boolean;
   /** Delays unmuted video start until the card's alert sound finishes playing. */
   waitForAlertSound?: boolean;
   /** Visual layout variant: default centered, prominent alert overlay, or side-by-side split pane. */
@@ -91,79 +99,126 @@ export const ScenarioCardView: React.FC<ScenarioCardViewProps> = ({
   onCompleteObjective,
   statusHint,
   pauseMedia = false,
+  isOccluded = false,
   waitForAlertSound = false,
   variant = 'default',
   queuedAlertsCount = 0,
 }) => {
+  const ownerId = useId();
   const [mediaError, setMediaError] = useState(false);
   const [videoEnded, setVideoEnded] = useState(false);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const videoContainerRef = useRef<HTMLDivElement | null>(null);
   const needsGestureRetryRef = useRef(false);
+  const videoEndedRef = useRef(false);
+
+  const cardKey = `${card.id}_${card.mediaUrl ?? ''}`;
 
   useEffect(() => {
     setMediaError(false);
     setVideoEnded(false);
+    videoEndedRef.current = false;
     needsGestureRetryRef.current = false;
   }, [card.id, card.mediaUrl, card.mediaType]);
 
-  const ensureUnmutedPlayback = useCallback(() => {
-    if (card.mediaType !== 'video' || mediaError || !card.mediaUrl?.trim()) return;
-    const video = videoRef.current;
-    if (!video) return;
-
+  const attemptSharedPlay = useCallback(() => {
+    if (card.mediaType !== 'video' || mediaError || !card.mediaUrl?.trim() || isOccluded) return;
     if (pauseMedia || waitForAlertSound) {
-      video.pause();
+      pauseSharedVideoIfOwned(ownerId);
       return;
     }
+    if (videoEndedRef.current) return;
 
-    // Do not auto-restart a video that already played through to completion
-    if (videoEnded || video.ended) return;
-
-    video.muted = false;
-    video.defaultMuted = false;
-    video.volume = 1;
-
-    if (video.paused) {
-      const playPromise = video.play();
-      if (playPromise && typeof playPromise.then === 'function') {
-        playPromise
-          .then(() => {
-            needsGestureRetryRef.current = false;
-          })
-          .catch((err) => {
-            if (err?.name === 'NotAllowedError') {
-              needsGestureRetryRef.current = true;
-            }
-          });
+    playSharedVideoUnmuted(
+      ownerId,
+      () => {
+        needsGestureRetryRef.current = true;
+      },
+      () => {
+        needsGestureRetryRef.current = false;
       }
-    }
+    );
   }, [
     card.mediaType,
     card.mediaUrl,
     mediaError,
+    isOccluded,
     pauseMedia,
     waitForAlertSound,
-    videoEnded,
+    ownerId,
   ]);
 
+  // Mount and bind the persistent unlocked <video> element (enables iPadOS/iOS unmuted autoplay)
   useEffect(() => {
-    ensureUnmutedPlayback();
-  }, [card.id, ensureUnmutedPlayback]);
+    if (card.mediaType !== 'video' || mediaError || !card.mediaUrl?.trim() || isOccluded) {
+      releaseSharedVideoElement(ownerId);
+      return;
+    }
 
-  // If a strict browser policy still blocked unmuted autoplay, retry silently on the next gesture
+    const container = videoContainerRef.current;
+    if (!container) return;
+
+    const video = claimSharedVideoElement(ownerId, container, cardKey, card.mediaUrl);
+    if (!video) return;
+
+    const onReady = () => {
+      attemptSharedPlay();
+    };
+    const onEnded = () => {
+      videoEndedRef.current = true;
+      needsGestureRetryRef.current = false;
+      setVideoEnded(true);
+    };
+    const onPlay = () => {
+      videoEndedRef.current = false;
+      needsGestureRetryRef.current = false;
+      setVideoEnded(false);
+    };
+    const onError = () => {
+      setMediaError(true);
+    };
+
+    video.addEventListener('loadedmetadata', onReady);
+    video.addEventListener('loadeddata', onReady);
+    video.addEventListener('canplay', onReady);
+    video.addEventListener('ended', onEnded);
+    video.addEventListener('play', onPlay);
+    video.addEventListener('error', onError);
+
+    attemptSharedPlay();
+
+    return () => {
+      video.removeEventListener('loadedmetadata', onReady);
+      video.removeEventListener('loadeddata', onReady);
+      video.removeEventListener('canplay', onReady);
+      video.removeEventListener('ended', onEnded);
+      video.removeEventListener('play', onPlay);
+      video.removeEventListener('error', onError);
+    };
+  }, [card.mediaType, card.mediaUrl, cardKey, mediaError, isOccluded, ownerId, attemptSharedPlay]);
+
+  // Release (park offscreen without destroying) the shared <video> element on unmount
   useEffect(() => {
-    if (card.mediaType !== 'video' || mediaError) return;
+    return () => {
+      releaseSharedVideoElement(ownerId);
+    };
+  }, [ownerId]);
+
+  // Silent retry on next touch/click/key only if browser strictly refused unmuted autoplay
+  useEffect(() => {
+    if (card.mediaType !== 'video' || mediaError || isOccluded) return;
     const onGesture = () => {
       if (!needsGestureRetryRef.current) return;
-      ensureUnmutedPlayback();
+      attemptSharedPlay();
     };
     window.addEventListener('pointerdown', onGesture);
+    window.addEventListener('touchstart', onGesture, { passive: true });
     window.addEventListener('keydown', onGesture);
     return () => {
       window.removeEventListener('pointerdown', onGesture);
+      window.removeEventListener('touchstart', onGesture);
       window.removeEventListener('keydown', onGesture);
     };
-  }, [card.mediaType, mediaError, ensureUnmutedPlayback]);
+  }, [card.mediaType, mediaError, isOccluded, attemptSharedPlay]);
 
   const appearance = getCardAppearance(card);
   const KickerIcon = appearance.Icon;
@@ -202,27 +257,9 @@ export const ScenarioCardView: React.FC<ScenarioCardViewProps> = ({
 
       {card.mediaType === 'video' && !mediaError && (
         <>
-          <video
-            ref={videoRef}
-            key={`${card.id}_${card.mediaUrl}`}
-            src={card.mediaUrl}
-            autoPlay={!pauseMedia && !waitForAlertSound}
-            preload="auto"
-            controls
-            playsInline
-            onLoadedMetadata={ensureUnmutedPlayback}
-            onLoadedData={ensureUnmutedPlayback}
-            onCanPlay={ensureUnmutedPlayback}
-            onEnded={() => {
-              needsGestureRetryRef.current = false;
-              setVideoEnded(true);
-            }}
-            onPlay={() => {
-              needsGestureRetryRef.current = false;
-              setVideoEnded(false);
-            }}
-            onError={() => setMediaError(true)}
-            className="aspect-video w-full bg-black object-contain"
+          <div
+            ref={videoContainerRef}
+            className="aspect-video w-full bg-black overflow-hidden"
           />
           {videoEnded && appearance.isAlert && (
             <div className="border-t border-slate-800 bg-[#0D131D]/95 px-3 py-1.5 text-center text-xs font-medium text-slate-300">

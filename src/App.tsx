@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { ParticipantView } from './components/ParticipantView';
 import { useSimulation } from './hooks/useSimulation';
@@ -7,6 +7,21 @@ import { unlockAudioContext } from './utils/audio';
 
 export default function App() {
   const [viewMode, setViewMode] = useState<AppViewMode>('admin');
+
+  // On iPad/tablet browsers, unlock both Web Audio and the shared <video> element on first tap
+  useEffect(() => {
+    const unlockOnce = () => {
+      void unlockAudioContext();
+    };
+    window.addEventListener('touchstart', unlockOnce, { once: true, passive: true });
+    window.addEventListener('pointerdown', unlockOnce, { once: true });
+    window.addEventListener('keydown', unlockOnce, { once: true });
+    return () => {
+      window.removeEventListener('touchstart', unlockOnce);
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+  }, []);
   const {
     config,
     setConfig,
