@@ -1,6 +1,9 @@
 import { CardSoundConfig, SoundProfileId } from '../types/simulation';
 
 let sharedAudioCtx: AudioContext | null = null;
+let mediaElementUnlocked = false;
+const SILENT_WAV_DATA_URL =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -14,10 +17,31 @@ function getAudioContext(): AudioContext | null {
 }
 
 /**
- * Unlocks the shared Web Audio context on a direct user gesture (e.g. Start Simulation,
- * Resume, Unmute, or Preview Sound) so scheduled notifications can play cleanly.
+ * Unlocks the shared Web Audio context and HTML media autoplay on a direct user gesture
+ * (e.g. Start Simulation, Resume, Participant Display, Unmute, or Preview Sound).
  */
 export async function unlockAudioContext(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+
+  if (!mediaElementUnlocked) {
+    try {
+      const primer = new Audio(SILENT_WAV_DATA_URL);
+      primer.volume = 0.01;
+      primer.muted = false;
+      const playPromise = primer.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            mediaElementUnlocked = true;
+            primer.pause();
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // Ignore primer errors
+    }
+  }
+
   const ctx = getAudioContext();
   if (!ctx) return false;
   if (ctx.state === 'suspended') {
@@ -27,6 +51,18 @@ export async function unlockAudioContext(): Promise<boolean> {
       return false;
     }
   }
+
+  // Play a 1-sample silent buffer to firmly unlock iOS/Safari Web Audio output
+  try {
+    const buffer = ctx.createBuffer(1, 1, 22050);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    source.start(0);
+  } catch {
+    // Ignore buffer errors
+  }
+
   return ctx.state === 'running';
 }
 
@@ -146,21 +182,35 @@ export async function playNotificationSound(
       const audio = new Audio(sound.customUrl);
       audio.volume = volume;
       await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const safetyTimer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve();
+        }, 10000);
         const cleanup = () => {
+          window.clearTimeout(safetyTimer);
           audio.removeEventListener('ended', onEnded);
           audio.removeEventListener('error', onError);
         };
         const onEnded = () => {
+          if (settled) return;
+          settled = true;
           cleanup();
           resolve();
         };
         const onError = () => {
+          if (settled) return;
+          settled = true;
           cleanup();
           reject(new Error('Audio playback failed'));
         };
         audio.addEventListener('ended', onEnded, { once: true });
         audio.addEventListener('error', onError, { once: true });
         audio.play().catch((err) => {
+          if (settled) return;
+          settled = true;
           cleanup();
           reject(err);
         });

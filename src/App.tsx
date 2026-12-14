@@ -3,6 +3,7 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { ParticipantView } from './components/ParticipantView';
 import { useSimulation } from './hooks/useSimulation';
 import { AppViewMode } from './types/simulation';
+import { unlockAudioContext } from './utils/audio';
 
 export default function App() {
   const [viewMode, setViewMode] = useState<AppViewMode>('admin');
@@ -93,7 +94,10 @@ export default function App() {
       onMoveCard={moveCard}
       onSortByTimeline={sortCardsByTimeline}
       onRestoreDefaults={restoreDefaults}
-      onOpenParticipantView={() => setViewMode('participant')}
+      onOpenParticipantView={() => {
+        void unlockAudioContext();
+        setViewMode('participant');
+      }}
     />
   );
 }

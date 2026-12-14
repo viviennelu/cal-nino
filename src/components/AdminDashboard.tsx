@@ -1179,12 +1179,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <button
                                   key={type}
                                   type="button"
-                                  onClick={() =>
+                                  onClick={() => {
+                                    const currentUrl = selectedCard.mediaUrl || '';
+                                    const isLikelyImageUrl =
+                                      currentUrl.startsWith('data:image/') ||
+                                      /\.(jpe?g|png|gif|webp)(\?.*)?$/i.test(currentUrl);
                                     onUpdateCard(selectedCard.id, {
                                       mediaType: type,
-                                      mediaUrl: type === 'none' ? '' : selectedCard.mediaUrl || '',
-                                    })
-                                  }
+                                      mediaUrl:
+                                        type === 'none' || (type === 'video' && isLikelyImageUrl)
+                                          ? ''
+                                          : currentUrl,
+                                    });
+                                  }}
                                   className={`rounded-md px-3 py-1 text-xs font-medium capitalize transition-colors ${
                                     selectedCard.mediaType === type
                                       ? 'bg-slate-800 text-white'

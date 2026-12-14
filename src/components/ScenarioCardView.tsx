@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -98,13 +98,15 @@ export const ScenarioCardView: React.FC<ScenarioCardViewProps> = ({
   const [mediaError, setMediaError] = useState(false);
   const [videoEnded, setVideoEnded] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const needsGestureRetryRef = useRef(false);
 
   useEffect(() => {
     setMediaError(false);
     setVideoEnded(false);
+    needsGestureRetryRef.current = false;
   }, [card.id, card.mediaUrl, card.mediaType]);
 
-  useEffect(() => {
+  const ensureUnmutedPlayback = useCallback(() => {
     if (card.mediaType !== 'video' || mediaError || !card.mediaUrl?.trim()) return;
     const video = videoRef.current;
     if (!video) return;
@@ -115,23 +117,53 @@ export const ScenarioCardView: React.FC<ScenarioCardViewProps> = ({
     }
 
     // Do not auto-restart a video that already played through to completion
-    if (videoEnded) return;
+    if (videoEnded || video.ended) return;
 
-    // Automatically unmute and play immediately without any mute/unmute fallback prompt
     video.muted = false;
     video.defaultMuted = false;
-    void video.play().catch(() => {
-      // Browser autoplay restriction ignored without forcing mute
-    });
+    video.volume = 1;
+
+    if (video.paused) {
+      const playPromise = video.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            needsGestureRetryRef.current = false;
+          })
+          .catch((err) => {
+            if (err?.name === 'NotAllowedError') {
+              needsGestureRetryRef.current = true;
+            }
+          });
+      }
+    }
   }, [
-    card.id,
-    card.mediaUrl,
     card.mediaType,
+    card.mediaUrl,
     mediaError,
     pauseMedia,
     waitForAlertSound,
     videoEnded,
   ]);
+
+  useEffect(() => {
+    ensureUnmutedPlayback();
+  }, [card.id, ensureUnmutedPlayback]);
+
+  // If a strict browser policy still blocked unmuted autoplay, retry silently on the next gesture
+  useEffect(() => {
+    if (card.mediaType !== 'video' || mediaError) return;
+    const onGesture = () => {
+      if (!needsGestureRetryRef.current) return;
+      ensureUnmutedPlayback();
+    };
+    window.addEventListener('pointerdown', onGesture);
+    window.addEventListener('keydown', onGesture);
+    return () => {
+      window.removeEventListener('pointerdown', onGesture);
+      window.removeEventListener('keydown', onGesture);
+    };
+  }, [card.mediaType, mediaError, ensureUnmutedPlayback]);
 
   const appearance = getCardAppearance(card);
   const KickerIcon = appearance.Icon;
@@ -172,12 +204,23 @@ export const ScenarioCardView: React.FC<ScenarioCardViewProps> = ({
         <>
           <video
             ref={videoRef}
-            key={card.mediaUrl}
+            key={`${card.id}_${card.mediaUrl}`}
             src={card.mediaUrl}
+            autoPlay={!pauseMedia && !waitForAlertSound}
+            preload="auto"
             controls
             playsInline
-            onEnded={() => setVideoEnded(true)}
-            onPlay={() => setVideoEnded(false)}
+            onLoadedMetadata={ensureUnmutedPlayback}
+            onLoadedData={ensureUnmutedPlayback}
+            onCanPlay={ensureUnmutedPlayback}
+            onEnded={() => {
+              needsGestureRetryRef.current = false;
+              setVideoEnded(true);
+            }}
+            onPlay={() => {
+              needsGestureRetryRef.current = false;
+              setVideoEnded(false);
+            }}
             onError={() => setMediaError(true)}
             className="aspect-video w-full bg-black object-contain"
           />

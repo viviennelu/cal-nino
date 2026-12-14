@@ -529,10 +529,16 @@ export function useSimulation() {
 
   const toggleGlobalMute = useCallback(() => {
     void unlockAudioContext();
-    setConfig((prev) => ({
-      ...prev,
-      globalMute: !prev.globalMute,
-    }));
+    setConfig((prev) => {
+      const nextMute = !prev.globalMute;
+      if (nextMute) {
+        setPlayingAlertSoundCardIds([]);
+      }
+      return {
+        ...prev,
+        globalMute: nextMute,
+      };
+    });
   }, [setConfig]);
 
   const setAlertPresentationMode = useCallback(
